@@ -108,6 +108,36 @@ async function fetchStaticJson(path) {
   return data;
 }
 
+const AUTO_VAULT_GRADIENTS = [
+  'linear-gradient(135deg, #1e293b 0%, #334155 55%, #0f172a 100%)',
+  'linear-gradient(135deg, #7c2d12 0%, #991b1b 55%, #1e293b 100%)',
+  'linear-gradient(135deg, #1e3a8a 0%, #3730a3 55%, #0f172a 100%)',
+  'linear-gradient(135deg, #065f46 0%, #0f766e 55%, #0f172a 100%)',
+  'linear-gradient(135deg, #581c87 0%, #6b21a8 55%, #1e1b4b 100%)',
+  'linear-gradient(135deg, #92400e 0%, #b45309 55%, #1f2937 100%)'
+];
+
+function normalizeVaultId(raw) {
+  return String(raw || '').trim().toLowerCase() || 'umum';
+}
+
+function formatVaultLabel(id) {
+  return String(id || 'Umum')
+    .replace(/[-_]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ') || 'Umum';
+}
+
+function pickVaultGradient(id) {
+  let h = 0;
+  const s = String(id || '');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return AUTO_VAULT_GRADIENTS[h % AUTO_VAULT_GRADIENTS.length];
+}
+
 async function loadData() {
   showGridMessage('<p class="text-sm text-slate-400"><i class="fa-solid fa-spinner fa-spin mr-1.5"></i>Memuat data statis...</p>');
   const dot = document.getElementById('static-status-dot');
@@ -124,8 +154,35 @@ async function loadData() {
   if (vRes.status === 'rejected') console.warn('[StaticWiki] Fallback ke SEED_VAULTS:', vRes.reason);
   if (aRes.status === 'rejected') console.warn('[StaticWiki] Fallback ke SEED_ARTICLES:', aRes.reason);
 
-  vaults = loadedVaults || SEED_VAULTS;
-  articles = loadedArticles || SEED_ARTICLES;
+  const baseVaults = (loadedVaults || SEED_VAULTS).map(v => ({
+    ...v,
+    id: normalizeVaultId(v.id)
+  }));
+  const vaultMap = new Map();
+  baseVaults.forEach(v => {
+    if (!vaultMap.has(v.id)) vaultMap.set(v.id, v);
+  });
+
+  articles = (loadedArticles || SEED_ARTICLES).map(a => ({
+    ...a,
+    vaultId: normalizeVaultId(a.vaultId || (a.folderPath ? String(a.folderPath).split('/')[0] : 'umum'))
+  }));
+
+  articles.forEach(a => {
+    if (!vaultMap.has(a.vaultId)) {
+      const label = formatVaultLabel(a.vaultId);
+      vaultMap.set(a.vaultId, {
+        id: a.vaultId,
+        title: label,
+        tag: label,
+        posterUrl: '',
+        description: `Kumpulan catatan otomatis pada folder docs/${a.vaultId}/.`,
+        gradient: pickVaultGradient(a.vaultId)
+      });
+    }
+  });
+
+  vaults = Array.from(vaultMap.values());
 
   if (dot) {
     dot.className = `w-2 h-2 rounded-full inline-block ${usedFallback ? 'bg-amber-500' : 'bg-emerald-500'}`;
@@ -515,9 +572,19 @@ function renderVaultsGrid(filterTag = 'All') {
     const card = document.createElement('div');
     card.className = "poster-card group cursor-pointer";
     card.onclick = () => openVault(vault.id);
+    const hasPoster = !!(vault.posterUrl && String(vault.posterUrl).trim());
+    const bgStyle = (vault.gradient && String(vault.gradient).includes('gradient('))
+      ? vault.gradient
+      : pickVaultGradient(vault.id);
+    const coverHtml = hasPoster
+      ? `<img src="${escapeHtml(vault.posterUrl)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-[1.03] transition duration-700" alt="${escapeHtml(vault.title)}">`
+      : `<div class="w-full h-full flex flex-col items-center justify-center p-6 text-center select-none group-hover:scale-[1.03] transition duration-700" style="background:${escapeHtml(bgStyle)}">
+           <i class="fa-regular fa-folder-open text-amber-300/90 text-3xl mb-2.5"></i>
+           <span class="font-display font-bold text-white text-2xl tracking-tight leading-snug">${escapeHtml(vault.title)}</span>
+         </div>`;
     card.innerHTML = `
       <div class="relative overflow-hidden bg-slate-800 aspect-[4/3]">
-        <img src="${escapeHtml(vault.posterUrl)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-[1.03] transition duration-700" alt="${escapeHtml(vault.title)}">
+        ${coverHtml}
       </div>
       <div class="mt-4 text-[11px] font-semibold tracking-[0.16em] uppercase text-amber-400">${escapeHtml(vault.tag)}</div>
       <h3 class="mt-1.5 text-2xl font-display font-semibold leading-snug text-slate-100 group-hover:text-amber-400 transition">${escapeHtml(vault.title)}</h3>

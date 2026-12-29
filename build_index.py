@@ -196,9 +196,9 @@ def build_article(path: Path) -> dict[str, object]:
 
     raw_vault = meta.get("vaultId")
     vault_id = (
-        str(raw_vault).strip()
+        str(raw_vault).strip().lower()
         if isinstance(raw_vault, str) and raw_vault.strip()
-        else default_vault
+        else default_vault.lower()
     )
 
     raw_title = meta.get("title")
