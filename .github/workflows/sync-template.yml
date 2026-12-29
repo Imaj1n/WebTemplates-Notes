@@ -1,0 +1,28 @@
+name: Sync dari WebTemplates-Notes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo catatan
+        uses: actions/checkout@v4
+
+      - name: Ambil update file mesin dari template
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add template https://github.com/Imaj1n/WebTemplates-Notes.git
+          git fetch template main --depth=1
+          git checkout template/main -- index.html style script build_index.py
+          if git diff --cached --quiet; then
+            echo "Sudah paling baru, tidak ada perubahan."
+          else
+            git commit -m "Update mesin web dari WebTemplates-Notes"
+            git push
+          fi
