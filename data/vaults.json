@@ -1,0 +1,10 @@
+[
+  {
+    "id": "catatan",
+    "title": "Catatan Umum",
+    "tag": "Umum",
+    "posterUrl": "https://images.unsplash.com/photo-1509228468518-180dd4864904?auto=format&fit=crop&w=600&q=80",
+    "description": "Kumpulan catatan interaktif berformat Markdown, LaTeX, gambar lokal, dan komputasi Python (Pyodide WASM).",
+    "gradient": "from-slate-700 via-slate-900 to-slate-950"
+  }
+]

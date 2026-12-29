@@ -1,38 +1,6 @@
-const SUPABASE_URL      = 'https://uolwxdiuzhwuxmzvtxbp.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_TItLCbgxuzW6-u0-8FWFNg_pxINMNI2';
-const STORAGE_BUCKET    = 'wiki-images';
-
-const IMAGE_CONFIG = {
-  // Tujuan upload gambar: 'supabase' | 'imgur' | 'cloudinary'
-  // (bisa diganti lewat dropdown di toolbar editor; pilihan terakhir diingat browser)
-  provider: 'supabase',
-
-  // Kompresi di browser sebelum upload
-  maxBytes: 200 * 1024,          // batas keras hasil kompresi (200 KB)
-  maxSizeMB: 0.18,               // target awal ≈ 184 KB
-  maxWidthOrHeight: 1600,        // sisi terpanjang (px); otomatis diperkecil lagi bila masih > maxBytes
-  fileType: 'image/webp',        // 'image/webp' atau 'image/jpeg'
-  initialQuality: 0.8,
-  maxPassthroughBytes: 2 * 1024 * 1024, // GIF animasi tidak dikompres; tolak bila > 2 MB
-
-  // Fallback opsional
-  imgurClientId: '',             // Imgur: https://api.imgur.com/oauth2/addclient (Anonymous usage)
-  cloudinaryCloudName: '',       // Cloudinary: Cloud name
-  cloudinaryUploadPreset: ''     // Cloudinary: Unsigned upload preset
-};
-
-// Catatan: variabel klien dinamai `sb` (bukan `supabase`) agar tidak bentrok dengan global window.supabase dari CDN.
-const SB_READY = !!window.supabase && !/YOUR-PROJECT-REF|YOUR-ANON-PUBLIC-KEY/.test(SUPABASE_URL + SUPABASE_ANON_KEY);
-const sb = SB_READY ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
-
 /* ==========================================================================
-    2. STATE, MAPPER (snake_case DB <-> camelCase UI) & DATA CONTOH
+    1. STATE & DATA CONTOH (FALLBACK STATIS)
     ========================================================================== */
-const mapVault   = r => ({ id: r.id, title: r.title, tag: r.tag || 'Umum', posterUrl: r.poster_url || '', description: r.description || '', createdAt: r.created_at });
-const mapArticle = r => ({ id: r.id, vaultId: r.vault_id, folderPath: r.folder_path || 'root', title: r.title, content: r.content || '', tags: r.tags || [], updatedAt: r.updated_at });
-const vaultToRow   = v => ({ id: v.id, title: v.title, tag: v.tag, poster_url: v.posterUrl, description: v.description });
-const articleToRow = a => ({ id: a.id, vault_id: a.vaultId, folder_path: a.folderPath, title: a.title, content: a.content, tags: a.tags });
-
 const SEED_VAULTS = [
   {
     id: "kuantum",
@@ -112,40 +80,18 @@ let vaults = [];
 let articles = [];
 let activeVaultId = null;
 let currentArticleId = null;
-let isAdminLoggedIn = false;   // hasil cek is_admin() di server (hanya untuk tampilan; keamanan tetap di RLS)
-let currentUser = null;        // sesi Supabase Auth (admin ATAU kontributor)
-let proposals = [];
 let activeTagFilter = 'All';
 
 let pyodideInstance = null;
 let isPyodideLoading = false;
 
 /* ==========================================================================
-    3. LIFECYCLE & PEMUATAN DATA DARI SUPABASE
+    2. LIFECYCLE & PEMUATAN DATA STATIS (data/vaults.json & data/articles.json)
     ========================================================================== */
 window.addEventListener('DOMContentLoaded', async () => {
-  hljs.highlightAll();
-  setupImagePasteAndDrop();
-  initImageProviderUI();
-  updateAdminUIState();
-
-  if (!SB_READY) {
-    showGridMessage(`
-      <p class="text-base font-semibold text-slate-100 mb-2">Supabase belum dikonfigurasi</p>
-      <p class="text-sm text-slate-400 leading-relaxed">Isi <code class="font-mono">SUPABASE_URL</code> dan <code class="font-mono">SUPABASE_ANON_KEY</code>
-      di bagian atas &lt;script&gt; pada file ini, lalu muat ulang halaman.</p>`);
-    return;
-  }
-
-  // Jangan memanggil API Supabase lain langsung di dalam callback ini (bisa deadlock) -> setTimeout.
-  sb.auth.onAuthStateChange((_event, session) => {
-    currentUser = session?.user || null;
-    setTimeout(refreshRole, 0);
-  });
-  const { data: { session } } = await sb.auth.getSession();
-  currentUser = session?.user || null;
-  await refreshRole();
-
+  if (window.hljs) hljs.highlightAll();
+  initTagFilterUi();
+  initReaderScrollTracking();
   await loadData();
 });
 
@@ -154,32 +100,42 @@ function showGridMessage(html) {
   document.getElementById('vaults-card-grid').innerHTML = `<div class="col-span-full max-w-xl">${html}</div>`;
 }
 
-async function loadData() {
-  showGridMessage('<p class="text-sm text-slate-400"><i class="fa-solid fa-spinner fa-spin mr-1.5"></i>Memuat data dari Supabase...</p>');
-  const dot = document.getElementById('db-status-dot');
+async function fetchStaticJson(path) {
+  const res = await fetch(path, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} saat memuat ${path}`);
+  const data = await res.json();
+  if (!Array.isArray(data)) throw new Error(`Format ${path} bukan array JSON`);
+  return data;
+}
 
-  const [vRes, aRes] = await Promise.all([
-    sb.from('vaults').select('*').order('created_at', { ascending: true }),
-    sb.from('articles').select('*').order('updated_at', { ascending: false })
+async function loadData() {
+  showGridMessage('<p class="text-sm text-slate-400"><i class="fa-solid fa-spinner fa-spin mr-1.5"></i>Memuat data statis...</p>');
+  const dot = document.getElementById('static-status-dot');
+
+  const [vRes, aRes] = await Promise.allSettled([
+    fetchStaticJson('./data/vaults.json'),
+    fetchStaticJson('./data/articles.json')
   ]);
 
-  if (vRes.error || aRes.error) {
-    const msg = (vRes.error || aRes.error).message;
-    if (dot) dot.className = 'w-2 h-2 rounded-full bg-red-500 inline-block';
-    showGridMessage(`
-      <p class="text-base font-semibold text-slate-100 mb-2">Gagal memuat data</p>
-      <p class="text-sm text-slate-400 font-mono break-words">${escapeHtml(msg)}</p>
-      <p class="text-xs text-slate-500 mt-2">Periksa URL/key, apakah skrip SQL sudah dijalankan, dan kebijakan RLS (SELECT publik).</p>`);
-    return;
-  }
-  if (dot) dot.className = 'w-2 h-2 rounded-full bg-emerald-500 inline-block';
+  const loadedVaults = vRes.status === 'fulfilled' && vRes.value.length ? vRes.value : null;
+  const loadedArticles = aRes.status === 'fulfilled' && aRes.value.length ? aRes.value : null;
+  const usedFallback = !loadedVaults || !loadedArticles;
 
-  vaults = vRes.data.map(mapVault);
-  articles = aRes.data.map(mapArticle);
+  if (vRes.status === 'rejected') console.warn('[StaticWiki] Fallback ke SEED_VAULTS:', vRes.reason);
+  if (aRes.status === 'rejected') console.warn('[StaticWiki] Fallback ke SEED_ARTICLES:', aRes.reason);
+
+  vaults = loadedVaults || SEED_VAULTS;
+  articles = loadedArticles || SEED_ARTICLES;
+
+  if (dot) {
+    dot.className = `w-2 h-2 rounded-full inline-block ${usedFallback ? 'bg-amber-500' : 'bg-emerald-500'}`;
+    dot.title = usedFallback ? 'Menggunakan data fallback lokal' : 'Data dimuat dari JSON statis';
+  }
 
   if (!vaults.some(v => v.id === activeVaultId)) activeVaultId = vaults[0]?.id || null;
   currentArticleId = (articles.find(a => a.vaultId === activeVaultId) || articles[0])?.id || null;
 
+  updateActiveVaultTag(activeVaultId);
   renderVaultsGrid();
   renderVaultSelectOptions();
   renderSidebarTagChips();
@@ -192,295 +148,67 @@ async function loadData() {
   }
 }
 
-async function seedSampleData() {
-  if (!isAdminLoggedIn) { promptAdminLogin(); return; }
-  if (!confirm('Isi database dengan vault & artikel contoh? (data dengan ID yang sama akan ditimpa)')) return;
-  const v = await sb.from('vaults').upsert(SEED_VAULTS.map(vaultToRow), { onConflict: 'id' });
-  if (v.error) { alert('Gagal menyimpan vault: ' + v.error.message); return; }
-  const a = await sb.from('articles').upsert(SEED_ARTICLES.map(articleToRow), { onConflict: 'id' });
-  if (a.error) { alert('Gagal menyimpan artikel: ' + a.error.message); return; }
-  await loadData();
-}
-
 /* ==========================================================================
-    4. GAMBAR: KOMPRESI -> UPLOAD (Supabase / Imgur / Cloudinary) -> SISIPKAN ![alt](URL)
+    3. PYODIDE WASM ENGINE
     ========================================================================== */
-function setImgStatus(msg, tone) {
-  const el = document.getElementById('img-upload-status');
-  if (!el) return;
-  el.textContent = msg || '';
-  el.className = 'text-[11px] font-mono ' + (tone === 'err' ? 'text-red-400' : tone === 'ok' ? 'text-emerald-400' : 'text-slate-500');
+/* PYODIDE_ENGINE_START */
+let _pyQueue = Promise.resolve();
+let _pySessionRoot = null;
+let _pySessionDirty = true;
+
+function renderPythonLoading(outputEl, stageText, isEchoFalse) {
+  if (!outputEl) return;
+  if (isEchoFalse) {
+    outputEl.innerHTML =
+      `<div class="cb-skeleton" role="status" aria-live="polite">` +
+        `<div class="cb-skeleton-status"><i class="fa-solid fa-circle-notch fa-spin"></i><span>${escapeHtml(stageText)}</span></div>` +
+        `<div class="cb-skeleton-sub">Menyiapkan lingkungan eksekusi Python di browser</div>` +
+      `</div>`;
+  } else {
+    outputEl.innerHTML = `<span class="cb-loading"><i class="fa-solid fa-spinner fa-spin mr-1.5"></i>${escapeHtml(stageText)}</span>`;
+  }
 }
 
-function initImageProviderUI() {
-  let saved = null;
-  try { saved = localStorage.getItem('wiki_img_provider'); } catch (e) {}
-  if (saved && ['supabase', 'imgur', 'cloudinary'].includes(saved)) IMAGE_CONFIG.provider = saved;
-  const sel = document.getElementById('img-provider-select');
-  if (sel) sel.value = IMAGE_CONFIG.provider;
-}
-
-function setImageProvider(value) {
-  if (value === 'imgur' && !IMAGE_CONFIG.imgurClientId) {
-    alert('Isi IMGUR Client ID di IMAGE_CONFIG.imgurClientId terlebih dahulu.');
-    document.getElementById('img-provider-select').value = IMAGE_CONFIG.provider;
+async function loadSharedPythonModules(py) {
+  let modules = [];
+  try {
+    const res = await fetch('./data/py-modules.json', { cache: 'no-cache' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!Array.isArray(data) || !data.length) return;
+    modules = data;
+  } catch (_) {
     return;
   }
-  if (value === 'cloudinary' && !(IMAGE_CONFIG.cloudinaryCloudName && IMAGE_CONFIG.cloudinaryUploadPreset)) {
-    alert('Isi cloudinaryCloudName dan cloudinaryUploadPreset di IMAGE_CONFIG terlebih dahulu.');
-    document.getElementById('img-provider-select').value = IMAGE_CONFIG.provider;
+
+  try {
+    py.FS.mkdirTree('/tw_py');
+  } catch (_) {
     return;
   }
-  IMAGE_CONFIG.provider = value;
-  try { localStorage.setItem('wiki_img_provider', value); } catch (e) {}
-}
 
-const fmtKB = n => Math.round(n / 1024) + ' KB';
-
-/* a) Kompres di memori browser. Hasil <= maxBytes (WebP, fallback JPEG). */
-async function compressImage(file) {
-  if (file.type === 'image/svg+xml') throw new Error('SVG tidak didukung; gunakan PNG/JPEG/WebP.');
-  if (file.type === 'image/gif') {                      // animasi hilang jika dikompres -> unggah apa adanya
-    if (file.size > IMAGE_CONFIG.maxPassthroughBytes) throw new Error('GIF terlalu besar (maks ' + fmtKB(IMAGE_CONFIG.maxPassthroughBytes) + ').');
-    return file;
-  }
-  if (typeof imageCompression !== 'function') throw new Error('Pustaka browser-image-compression gagal dimuat.');
-
-  let type = IMAGE_CONFIG.fileType;
-  let out = file;
-  for (const dim of [IMAGE_CONFIG.maxWidthOrHeight, 1280, 1024, 800]) {
-    out = await imageCompression(file, {
-      maxSizeMB: IMAGE_CONFIG.maxSizeMB,
-      maxWidthOrHeight: dim,
-      useWebWorker: true,
-      fileType: type,
-      initialQuality: IMAGE_CONFIG.initialQuality
-    });
-    if (out.size <= IMAGE_CONFIG.maxBytes) break;
-    if (out.type === 'image/png') type = 'image/jpeg';  // browser tanpa encoder WebP jatuh ke PNG -> paksa JPEG
-  }
-  return out;
-}
-
-async function hashBlob(blob) {
-  if (window.crypto && crypto.subtle) {
-    const buf = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
-  }
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-}
-
-const extFromType = t => ({ 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif' }[t] || 'bin');
-
-/* b) Upload. Nama file = hash isi -> gambar identik tidak disimpan dua kali. */
-async function uploadToSupabase(blob) {
-  // admin -> img/ ; kontributor -> u/<user-id>/ (dibatasi policy storage)
-  const folder = isAdminLoggedIn ? 'img' : `u/${currentUser.id}`;
-  const path = `${folder}/${await hashBlob(blob)}.${extFromType(blob.type)}`;
-  const { error } = await sb.storage.from(STORAGE_BUCKET).upload(path, blob, {
-    contentType: blob.type,
-    cacheControl: '31536000',   // cache 1 tahun -> hemat egress
-    upsert: false
-  });
-  const duplicate = error && (String(error.statusCode) === '409' || /already exists|duplicate/i.test(error.message || ''));
-  if (error && !duplicate) throw new Error(error.message);
-  return sb.storage.from(STORAGE_BUCKET).getPublicUrl(path).data.publicUrl;
-}
-
-/* c) Fallback: Imgur / Cloudinary */
-async function uploadToImgur(blob) {
-  const fd = new FormData();
-  fd.append('image', blob);
-  fd.append('type', 'file');
-  const res = await fetch('https://api.imgur.com/3/image', { method: 'POST', headers: { Authorization: 'Client-ID ' + IMAGE_CONFIG.imgurClientId }, body: fd });
-  const json = await res.json();
-  if (!res.ok || !json.success) throw new Error(json?.data?.error?.message || json?.data?.error || 'Upload Imgur gagal');
-  return json.data.link;
-}
-
-async function uploadToCloudinary(blob) {
-  const fd = new FormData();
-  fd.append('file', blob);
-  fd.append('upload_preset', IMAGE_CONFIG.cloudinaryUploadPreset);
-  const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(IMAGE_CONFIG.cloudinaryCloudName)}/image/upload`, { method: 'POST', body: fd });
-  const json = await res.json();
-  if (!res.ok || !json.secure_url) throw new Error(json?.error?.message || 'Upload Cloudinary gagal');
-  return json.secure_url;
-}
-
-function uploadImage(blob) {
-  switch (IMAGE_CONFIG.provider) {
-    case 'imgur': return uploadToImgur(blob);
-    case 'cloudinary': return uploadToCloudinary(blob);
-    default: return uploadToSupabase(blob);
-  }
-}
-
-function altFromFile(file) {
-  const base = (file.name || '').replace(/\.[^.]+$/, '').replace(/[\[\]()]/g, ' ').replace(/[-_]+/g, ' ').trim();
-  return (!base || /^image\d*$/i.test(base)) ? 'gambar' : base;
-}
-
-/* d) Sisipkan di posisi kursor: placeholder dulu, lalu diganti URL final */
-async function handleImageFiles(files) {
-  if (!currentUser && IMAGE_CONFIG.provider === 'supabase') { promptAdminLogin(); return; }
-  const ta = document.getElementById('editor-content');
-
-  for (const file of files) {
-    const token = `![mengunggah-${Math.random().toString(36).slice(2, 8)}]()`;
-    const pos = ta.selectionStart;
-    ta.value = ta.value.slice(0, pos) + '\n' + token + '\n' + ta.value.slice(ta.selectionEnd);
-    ta.selectionStart = ta.selectionEnd = pos + token.length + 2;
-
+  for (const rawRel of modules) {
+    const rel = String(rawRel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rel || rel.split('/').some(seg => !seg || seg === '.' || seg === '..')) continue;
     try {
-      setImgStatus('Mengompres ' + (file.name || 'gambar') + '...');
-      const blob = await compressImage(file);
-      setImgStatus('Mengunggah (' + fmtKB(file.size) + ' → ' + fmtKB(blob.size) + ')...');
-      const url = await uploadImage(blob);
-      const md = `![${altFromFile(file)}](${url})`;
-      ta.value = ta.value.replace(token, () => md);
-      const saved = Math.max(0, Math.round((1 - blob.size / file.size) * 100));
-      setImgStatus('Selesai: ' + fmtKB(file.size) + ' → ' + fmtKB(blob.size) + ' (hemat ' + saved + '%)', 'ok');
-    } catch (err) {
-      ta.value = ta.value.replace('\n' + token + '\n', () => '').replace(token, () => '');
-      setImgStatus('Gagal: ' + err.message, 'err');
+      const url = './py/' + rel.split('/').map(encodeURIComponent).join('/');
+      const r = await fetch(url, { cache: 'no-cache' });
+      if (!r.ok) continue;
+      const codeText = await r.text();
+      const targetPath = '/tw_py/' + rel;
+      const parentDir = targetPath.slice(0, targetPath.lastIndexOf('/'));
+      if (parentDir) py.FS.mkdirTree(parentDir);
+      py.FS.writeFile(targetPath, codeText, { encoding: 'utf8' });
+    } catch (_) {
+      // Abaikan satu modul yang gagal dimuat agar modul lain tetap jalan
     }
-    updateLivePreview();
   }
+
+  try {
+    await py.runPythonAsync("import sys\nif '/tw_py' not in sys.path:\n    sys.path.insert(0, '/tw_py')\n");
+  } catch (_) {}
 }
 
-function setupImagePasteAndDrop() {
-  const editorArea = document.getElementById('editor-content');
-  if (!editorArea) return;
-
-  editorArea.addEventListener('paste', (e) => {
-    const items = (e.clipboardData || e.originalEvent.clipboardData).items;
-    const files = [];
-    for (const item of items) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) files.push(item.getAsFile());
-    }
-    if (files.length) { e.preventDefault(); handleImageFiles(files); }
-  });
-
-  editorArea.addEventListener('dragover', (e) => e.preventDefault());
-  editorArea.addEventListener('drop', (e) => {
-    const files = Array.from(e.dataTransfer?.files || []).filter(f => f.type.startsWith('image/'));
-    if (files.length) { e.preventDefault(); handleImageFiles(files); }
-  });
-}
-
-function handleFileSelectImage(e) {
-  const files = Array.from(e.target.files || []);
-  e.target.value = '';
-  if (files.length) handleImageFiles(files);
-}
-
-/* ==========================================================================
-    5. AKUN (Supabase Auth: email + password). Admin = email di is_admin(); akun lain = kontributor.
-    ========================================================================== */
-let authMode = 'login';
-
-async function refreshRole() {
-  isAdminLoggedIn = false;
-  if (currentUser) {
-    const { data } = await sb.rpc('is_admin');
-    isAdminLoggedIn = data === true;
-  }
-  updateAdminUIState();
-  if (currentUser) await loadProposals();
-  else {
-    proposals = []; updateProposalBadge();
-    const pv = document.getElementById('view-proposals');
-    if (pv && !pv.classList.contains('hidden')) showVaultsGrid();
-  }
-}
-
-function setAuthMode(mode) {
-  authMode = mode;
-  const signup = mode === 'signup';
-  document.getElementById('auth-name-input').classList.toggle('hidden', !signup);
-  document.getElementById('auth-title').textContent = signup ? 'Buat Akun' : 'Masuk';
-  document.getElementById('auth-subtitle').textContent = signup
-    ? 'Akun kontributor bisa mengirim usulan artikel & gambar untuk ditinjau admin.'
-    : 'Masuk untuk mengusulkan perubahan (admin: langsung menulis).';
-  document.getElementById('auth-submit-text').textContent = signup ? 'Daftar' : 'Masuk';
-  document.getElementById('auth-switch-btn').textContent = signup ? 'Sudah punya akun? Masuk' : 'Belum punya akun? Daftar';
-  document.getElementById('admin-login-error').classList.add('hidden');
-}
-
-function showAuthMsg(msg, ok) {
-  const el = document.getElementById('admin-login-error');
-  el.textContent = msg;
-  el.className = 'text-[11px] text-center ' + (ok ? 'text-emerald-400' : 'text-red-400');
-}
-
-async function promptAdminLogin() {
-  if (!SB_READY) { alert('Supabase belum dikonfigurasi.'); return; }
-  if (currentUser) {
-    if (confirm('Keluar dari akun ' + (currentUser.email || '') + '?')) await sb.auth.signOut();
-  } else {
-    setAuthMode('login');
-    document.getElementById('admin-modal').classList.remove('hidden');
-    document.getElementById('admin-email-input').focus();
-  }
-}
-
-function closeAdminModal() {
-  document.getElementById('admin-modal').classList.add('hidden');
-  document.getElementById('admin-password-input').value = '';
-}
-
-async function handleAdminLogin(e) {
-  e.preventDefault();
-  const email = document.getElementById('admin-email-input').value.trim();
-  const password = document.getElementById('admin-password-input').value;
-
-  if (authMode === 'signup') {
-    const name = document.getElementById('auth-name-input').value.trim();
-    const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name } } });
-    if (error) { showAuthMsg('Pendaftaran gagal: ' + error.message, false); return; }
-    if (!data.session) { showAuthMsg('Akun dibuat. Cek email untuk konfirmasi, lalu masuk.', true); return; }
-    closeAdminModal();
-    return;
-  }
-  const { error } = await sb.auth.signInWithPassword({ email, password });
-  if (error) { showAuthMsg('Login gagal: ' + error.message, false); return; }
-  closeAdminModal();
-}
-
-function displayName() {
-  return currentUser?.user_metadata?.name || (currentUser?.email || '').split('@')[0] || 'kontributor';
-}
-
-function updateAdminUIState() {
-  document.body.classList.toggle('is-admin', isAdminLoggedIn);
-  document.body.classList.toggle('is-user', !!currentUser);
-  const statusBadge = document.getElementById('admin-status-badge');
-  const statusText = document.getElementById('admin-status-text');
-  const lockIcon = document.getElementById('admin-lock-icon');
-  const editLabel = document.getElementById('reader-edit-label');
-  if (editLabel) editLabel.textContent = isAdminLoggedIn ? 'Edit Artikel' : 'Usulkan Edit';
-
-  const base = 'px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition flex items-center space-x-1.5 ';
-  if (isAdminLoggedIn) {
-    statusText.textContent = 'Admin Active';
-    statusBadge.className = base + 'bg-amber-500/20 border-amber-500/40 text-amber-400';
-    lockIcon.className = 'fa-solid fa-unlock text-amber-400';
-  } else if (currentUser) {
-    statusText.textContent = displayName();
-    statusBadge.className = base + 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400';
-    lockIcon.className = 'fa-solid fa-user text-emerald-400';
-  } else {
-    statusText.textContent = 'Masuk / Daftar';
-    statusBadge.className = base + 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-white';
-    lockIcon.className = 'fa-solid fa-lock text-slate-500';
-  }
-}
-
-
-/* ==========================================================================
-    5. PYODIDE WASM ENGINE
-    ========================================================================== */
 async function initPyodideEngine() {
   if (pyodideInstance) return pyodideInstance;
   if (isPyodideLoading) {
@@ -491,78 +219,234 @@ async function initPyodideEngine() {
   }
 
   isPyodideLoading = true;
+  try {
+    if (!window.loadPyodide) {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = "https://cdn.jsdelivr.net/pyodide/v0.23.4/full/pyodide.js";
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.appendChild(script);
+      });
+    }
 
-  if (!window.loadPyodide) {
-    await new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = "https://cdn.jsdelivr.net/pyodide/v0.23.4/full/pyodide.js";
-      script.onload = resolve;
-      script.onerror = reject;
-      document.head.appendChild(script);
-    });
+    const py = await loadPyodide();
+    await py.loadPackage(["numpy", "matplotlib", "sympy"]);
+    await loadSharedPythonModules(py);
+
+    await py.runPythonAsync([
+      "import matplotlib",
+      "matplotlib.use('Agg')",
+      "import matplotlib.pyplot as plt",
+      "import io, base64, sys, ast, json",
+      "import sympy as _tw_sp",
+      "_tw_ns = {}",
+      "def _tw_reset_ns():",
+      "    global _tw_ns",
+      "    _tw_ns = {}",
+      "def _tw_is_sympy(obj):",
+      "    if isinstance(obj, (_tw_sp.Basic, _tw_sp.MatrixBase)):",
+      "        return True",
+      "    if hasattr(obj, '_latex') and callable(obj._latex):",
+      "        return True",
+      "    if isinstance(obj, (list, tuple)) and len(obj) > 0 and all(isinstance(x, (_tw_sp.Basic, _tw_sp.MatrixBase)) for x in obj):",
+      "        return True",
+      "    if isinstance(obj, dict) and len(obj) > 0 and all(isinstance(k, _tw_sp.Basic) or isinstance(v, (_tw_sp.Basic, _tw_sp.MatrixBase)) for k, v in obj.items()):",
+      "        return True",
+      "    return False",
+      "def _tw_is_mpl_artist(obj):",
+      "    try:",
+      "        from matplotlib.artist import Artist",
+      "        if isinstance(obj, Artist): return True",
+      "        if isinstance(obj, (list, tuple)) and len(obj) > 0 and all(isinstance(x, Artist) for x in obj): return True",
+      "    except Exception:",
+      "        pass",
+      "    return False",
+      "def _tw_exec_cell(code_str, use_shared=True):",
+      "    global _tw_ns",
+      "    ns = _tw_ns if use_shared else {}",
+      "    _tw_latex = []",
+      "    def _display(*objs):",
+      "        for o in objs:",
+      "            if _tw_is_sympy(o):",
+      "                _tw_latex.append(_tw_sp.latex(o))",
+      "            else:",
+      "                print(o)",
+      "    ns['display'] = _display",
+      "    old_stdout = sys.stdout",
+      "    buf_out = io.StringIO()",
+      "    sys.stdout = buf_out",
+      "    plt.close('all')",
+      "    repr_val = ''",
+      "    try:",
+      "        tree = ast.parse(code_str, mode='exec')",
+      "        last_val = None",
+      "        if tree.body and isinstance(tree.body[-1], ast.Expr):",
+      "            if len(tree.body) > 1:",
+      "                exec(compile(ast.Module(body=tree.body[:-1], type_ignores=[]), '<cell>', 'exec'), ns)",
+      "            expr_node = ast.Expression(body=tree.body[-1].value)",
+      "            last_val = eval(compile(expr_node, '<cell>', 'eval'), ns)",
+      "        else:",
+      "            exec(compile(tree, '<cell>', 'exec'), ns)",
+      "        if last_val is not None:",
+      "            if _tw_is_sympy(last_val):",
+      "                _tw_latex.append(_tw_sp.latex(last_val))",
+      "            elif not _tw_is_mpl_artist(last_val):",
+      "                repr_val = repr(last_val)",
+      "        plots = []",
+      "        for fn in plt.get_fignums():",
+      "            fig = plt.figure(fn)",
+      "            b = io.BytesIO()",
+      "            fig.savefig(b, format='png', bbox_inches='tight', dpi=120)",
+      "            b.seek(0)",
+      "            plots.append(base64.b64encode(b.read()).decode('utf-8'))",
+      "        plt.close('all')",
+      "        return json.dumps({ 'stdout': buf_out.getvalue(), 'latex': _tw_latex, 'plots': plots, 'reprVal': repr_val })",
+      "    finally:",
+      "        sys.stdout = old_stdout"
+    ].join('\n'));
+
+    pyodideInstance = py;
+    return pyodideInstance;
+  } finally {
+    isPyodideLoading = false;
   }
-
-  pyodideInstance = await loadPyodide();
-  await pyodideInstance.loadPackage(["numpy", "matplotlib", "pandas", "scipy"]);
-  
-  await pyodideInstance.runPythonAsync(`
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-import io, base64
-  `);
-
-  isPyodideLoading = false;
-  return pyodideInstance;
 }
 
-async function executePythonCode(code, outputElementId) {
+function resetPythonSession(root) {
+  _pySessionRoot = root || null;
+  _pySessionDirty = true;
+}
+
+function renderPythonOutput(outputEl, res, opts) {
+  if (!outputEl) return;
+  const stdout = res.stdout || '';
+  const latexList = Array.isArray(res.latex) ? res.latex : [];
+  const plots = Array.isArray(res.plots) ? res.plots : [];
+  const reprVal = res.reprVal || '';
+
+  const hasAny = !!(stdout || latexList.length || plots.length || reprVal);
+  if (!hasAny) {
+    outputEl.innerHTML = (opts && opts.silentEmpty) ? '' : '<span class="cb-empty">[Kode berhasil dieksekusi tanpa output]</span>';
+    return;
+  }
+
+  outputEl.innerHTML = '';
+  if (stdout) {
+    const pre = document.createElement('pre');
+    pre.className = 'cb-stdout';
+    pre.textContent = stdout.replace(/\n$/, '');
+    outputEl.appendChild(pre);
+  }
+  latexList.forEach(tex => {
+    const div = document.createElement('div');
+    div.className = 'cb-latex';
+    if (window.katex && typeof katex.render === 'function') {
+      try {
+        katex.render(tex, div, { displayMode: true, throwOnError: false, trust: true });
+      } catch (_) {
+        div.textContent = tex;
+      }
+    } else {
+      div.textContent = '$$' + tex + '$$';
+    }
+    outputEl.appendChild(div);
+  });
+  plots.forEach(b64 => {
+    const img = document.createElement('img');
+    img.className = 'cb-plot';
+    img.alt = 'Plot Matplotlib';
+    img.src = 'data:image/png;base64,' + b64;
+    outputEl.appendChild(img);
+  });
+  if (reprVal) {
+    const pre = document.createElement('pre');
+    pre.className = 'cb-stdout cb-repr';
+    pre.textContent = reprVal;
+    outputEl.appendChild(pre);
+  }
+}
+
+async function _runPythonDirect(code, outputElementId, opts) {
   const outputEl = document.getElementById(outputElementId);
-  outputEl.innerHTML = '<span class="text-amber-400 font-mono animate-pulse"><i class="fa-solid fa-spinner fa-spin mr-1.5"></i>Memuat Pyodide WASM...</span>';
+  if (!outputEl) return;
+  const silent = !!(opts && opts.silentEmpty);
+  const isEchoFalse = !!(opts && opts.isEchoFalse);
 
   try {
+    if (!pyodideInstance) {
+      renderPythonLoading(outputEl, 'Memuat Pyodide WASM & SymPy...', isEchoFalse);
+    }
     const pyodide = await initPyodideEngine();
-    
-    pyodide.runPython(`
-import sys
-import io
-sys.stdout = io.StringIO()
-plt.close('all')
-    `);
+    const midEl = document.getElementById(outputElementId);
+    if (midEl) renderPythonLoading(midEl, 'Menjalankan kode & merender output...', isEchoFalse);
 
-    await pyodide.runPythonAsync(code);
-
-    const stdout = pyodide.runPython(`sys.stdout.getvalue()`);
-
-    const hasPlot = pyodide.runPython([
-  'img_str = ""',
-  'if len(plt.get_fignums()) > 0:',
-  '    buf = io.BytesIO()',
-  "    plt.savefig(buf, format='png', bbox_inches='tight')",
-  '    buf.seek(0)',
-  "    img_str = base64.b64encode(buf.read()).decode('utf-8')",
-  "    plt.close('all')",
-  'img_str'
-].join('\n'));
-
-    let resultHTML = "";
-    if (stdout) {
-      resultHTML += `<div class="mb-2 text-slate-200">${escapeHtml(stdout)}</div>`;
+    if (typeof pyodide.loadPackagesFromImports === 'function') {
+      try { await pyodide.loadPackagesFromImports(code); } catch (_) {}
     }
-    if (hasPlot) {
-      resultHTML += `<img src="data:image/png;base64,${hasPlot}" class="max-w-full rounded-lg border border-slate-800 my-2 shadow-lg" />`;
+    if (opts && opts.resetNs) {
+      pyodide.runPython('_tw_reset_ns()');
     }
-
-    if (!stdout && !hasPlot) {
-      resultHTML = `<span class="text-slate-500 italic">[Kode berhasil dieksekusi tanpa output]</span>`;
-    }
-
-    outputEl.innerHTML = resultHTML;
-
+    const useShared = !(opts && opts.shared === false);
+    pyodide.globals.set('_tw_code_input', code);
+    const jsonStr = await pyodide.runPythonAsync(`_tw_exec_cell(_tw_code_input, ${useShared ? 'True' : 'False'})`);
+    const res = JSON.parse(jsonStr);
+    const liveEl = document.getElementById(outputElementId);
+    if (liveEl) renderPythonOutput(liveEl, res, { silentEmpty: silent });
   } catch (err) {
-    outputEl.innerHTML = `<span class="text-red-400 font-mono">[Error]: ${escapeHtml(err.message)}</span>`;
+    const liveEl = document.getElementById(outputElementId);
+    if (liveEl) liveEl.innerHTML = `<pre class="${isEchoFalse ? 'cb-error-box' : 'cb-err'}">[Error]: ${escapeHtml(err.message)}</pre>`;
   }
 }
+
+function executePythonCode(code, outputElementId, opts) {
+  const task = _pyQueue.then(() => _runPythonDirect(code, outputElementId, opts));
+  _pyQueue = task.catch(() => {});
+  return task;
+}
+
+function runPythonCell(root, cellIndex, forceCurrent) {
+  const task = _pyQueue.then(async () => {
+    if (!root || !root.isConnected || !Array.isArray(root._pyCells)) return;
+    const cells = root._pyCells;
+    if (cellIndex < 0 || cellIndex >= cells.length) return;
+
+    const targetCell = cells[cellIndex];
+    if (!document.getElementById(targetCell.outId)) return;
+
+    const needReset = (_pySessionRoot !== root) || _pySessionDirty;
+    if (needReset) {
+      const targetEl = document.getElementById(targetCell.outId);
+      if (targetEl) renderPythonLoading(targetEl, 'Memuat Pyodide WASM & SymPy...', !!targetCell.echoFalse);
+      try {
+        const pyodide = await initPyodideEngine();
+        pyodide.runPython('_tw_reset_ns()');
+        _pySessionRoot = root;
+        _pySessionDirty = false;
+      } catch (err) {
+        if (targetEl) targetEl.innerHTML = `<pre class="${targetCell.echoFalse ? 'cb-error-box' : 'cb-err'}">[Error]: ${escapeHtml(err.message)}</pre>`;
+        return;
+      }
+    }
+
+    // Run earlier un-executed cells first so variables carry over cleanly across blocks
+    for (let i = 0; i < cellIndex; i++) {
+      const prev = cells[i];
+      if (!prev.executed && document.getElementById(prev.outId)) {
+        await _runPythonDirect(prev.code, prev.outId, { silentEmpty: prev.echoFalse, isEchoFalse: prev.echoFalse, shared: true });
+        prev.executed = true;
+      }
+    }
+
+    if ((forceCurrent || !targetCell.executed) && document.getElementById(targetCell.outId)) {
+      await _runPythonDirect(targetCell.code, targetCell.outId, { silentEmpty: targetCell.echoFalse, isEchoFalse: targetCell.echoFalse, shared: true });
+      targetCell.executed = true;
+    }
+  });
+  _pyQueue = task.catch(() => {});
+  return task;
+}
+/* PYODIDE_ENGINE_END */
 
 /* ==========================================================================
     6. NAVIGATION & VAULTS RENDERING
@@ -590,9 +474,10 @@ function switchTab(tabId) {
   if (activeTab) activeTab.classList.remove('hidden');
 
   closeSidebarMobile();
-  if (tabId === 'proposals') refreshProposalsView();
-  if (tabId === 'editor') updateLivePreview();
+  const mainEl = document.querySelector('main');
+  if (mainEl) mainEl.scrollTop = 0;
   window.scrollTo(0, 0);
+  if (typeof scheduleReaderScrollSync === 'function') scheduleReaderScrollSync();
 }
 
 function showVaultsGrid() {
@@ -619,7 +504,7 @@ function renderVaultsGrid(filterTag = 'All') {
   });
 
   if (!vaults.length) {
-    grid.innerHTML = '<div class="col-span-full text-sm text-slate-400">Belum ada vault. <button onclick="seedSampleData()" class="admin-only mp-add ml-2">Isi dengan data contoh</button></div>';
+    grid.innerHTML = '<div class="col-span-full text-sm text-slate-400">Belum ada vault tersedia.</div>';
     return;
   }
 
@@ -632,7 +517,6 @@ function renderVaultsGrid(filterTag = 'All') {
     card.onclick = () => openVault(vault.id);
     card.innerHTML = `
       <div class="relative overflow-hidden bg-slate-800 aspect-[4/3]">
-        <button type="button" class="vault-edit-btn admin-only"><i class="fa-solid fa-pen mr-1"></i>Edit</button>
         <img src="${escapeHtml(vault.posterUrl)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-[1.03] transition duration-700" alt="${escapeHtml(vault.title)}">
       </div>
       <div class="mt-4 text-[11px] font-semibold tracking-[0.16em] uppercase text-amber-400">${escapeHtml(vault.tag)}</div>
@@ -640,14 +524,21 @@ function renderVaultsGrid(filterTag = 'All') {
       <p class="mt-2 text-[15px] font-display text-slate-400 leading-relaxed line-clamp-3">${escapeHtml(vault.description)}</p>
       <div class="mt-3 text-xs font-mono text-slate-500">${count} artikel</div>
     `;
-    card.querySelector('.vault-edit-btn').onclick = (e) => { e.stopPropagation(); openEditVaultModal(vault.id); };
     grid.appendChild(card);
   });
+}
+
+function updateActiveVaultTag(vaultId) {
+  const tagEl = document.getElementById('sidebar-current-vault-tag');
+  if (!tagEl) return;
+  const v = vaults.find(x => x.id === vaultId);
+  tagEl.textContent = v ? (v.tag || v.id) : '-';
 }
 
 function openVault(vaultId) {
   activeVaultId = vaultId;
   document.getElementById('sidebar-vault-select').value = vaultId;
+  updateActiveVaultTag(vaultId);
   const firstArticle = articles.find(a => a.vaultId === vaultId);
   if (firstArticle) displayArticle(firstArticle.id);
   renderFolderTreeNav();
@@ -656,6 +547,7 @@ function openVault(vaultId) {
 
 function switchVault(vaultId) {
   activeVaultId = vaultId;
+  updateActiveVaultTag(vaultId);
   renderFolderTreeNav();
   const firstArticle = articles.find(a => a.vaultId === vaultId);
   if (firstArticle) displayArticle(firstArticle.id);
@@ -663,18 +555,13 @@ function switchVault(vaultId) {
 
 function renderVaultSelectOptions() {
   const select = document.getElementById('sidebar-vault-select');
-  const editorSelect = document.getElementById('editor-vault');
   select.innerHTML = '';
-  editorSelect.innerHTML = '';
 
   vaults.forEach(v => {
-    const opt1 = document.createElement('option');
-    opt1.value = v.id; opt1.textContent = v.title;
-    select.appendChild(opt1);
-
-    const opt2 = document.createElement('option');
-    opt2.value = v.id; opt2.textContent = v.title;
-    editorSelect.appendChild(opt2);
+    const opt = document.createElement('option');
+    opt.value = v.id;
+    opt.textContent = v.title;
+    select.appendChild(opt);
   });
 
   select.value = activeVaultId;
@@ -1125,8 +1012,6 @@ function setupSteps(root){
   });
 }
 
-document.addEventListener('keydown',e=>{if(e.key==='Escape')closeAddVaultModal();});
-
 /* ===== LINDUNGI RUMUS DARI marked =====
    marked memperlakukan rumus sebagai teks biasa: \\ -> \ (baris matriks hilang), \{ \, \; -> { , ; (backslash dihapus),
    dan * _ di dalam rumus bisa menjadi cetak miring. Solusi: sebelum marked, rumus ($..$, $$..$$, \(..\), \[..\]) diganti
@@ -1202,13 +1087,8 @@ const unprotectMath = (html, store) => (store.length ? html.replace(/\u27E6tw(\d
 
 function renderMarkdownAndMath(targetElement, markdownContent) {
   const pre0 = preprocessMarkdown(markdownContent);                                // extras.js: ::: callout + opsi fence
-  const preMap = preprocessMarkdown.lastMap;
   const P = TW_PROTECT_MATH ? protectMath(pre0) : { text: pre0, store: [], lineMap: null };
-  const pre = P.text;
-  const isPreview = targetElement.id === 'editor-live-preview';
-  const srcMap = P.lineMap && preMap ? P.lineMap.map(k => preMap[Math.min(k, preMap.length - 1)]) : preMap;   // baris teks terlindungi -> baris asli
-  if (isPreview) renderWithSourceLines(targetElement, pre, srcMap, P.store);        // + data-src-line utk sinkron scroll
-  else targetElement.innerHTML = unprotectMath(marked.parse(pre), P.store);
+  targetElement.innerHTML = unprotectMath(marked.parse(P.text), P.store);
   targetElement.querySelectorAll('img').forEach(img => { img.loading = 'lazy'; img.decoding = 'async'; });
 
   setupCallouts(targetElement);                       // > [!theorem] ... -> kotak (sebelum KaTeX agar judul bisa memuat rumus)
@@ -1233,30 +1113,6 @@ function renderMarkdownAndMath(targetElement, markdownContent) {
   setupCodeBlocks(targetElement);                     // Python (jalankan + sembunyikan) & listing statis LaTeX/Julia/C++/JS
   linkifyInline(targetElement, targetElement.id === 'reader-markdown');   // #tag dan [[artikel]]
   setupGlossary(targetElement);                       // glossary.js: istilah asing + widget hover
-  if (isPreview) retagSourceLines(targetElement);     // beberapa setup mengganti elemen -> tandai ulang berdasarkan indeks
-}
-
-// Peta baris sumber -> blok hasil render (top-level). Dipakai sinkron scroll editor <-> pratinjau.
-function renderWithSourceLines(el, pre, lineMap, store) {
-  let tokens = null; store = store || [];
-  try { tokens = marked.lexer(pre); el.innerHTML = unprotectMath(marked.parser(tokens), store); }
-  catch (_) { tokens = null; el.innerHTML = unprotectMath(marked.parse(pre), store); }
-  el._srcLines = null;
-  if (!tokens) return;
-  const starts = []; let nl = 0;
-  tokens.forEach(t => { if (t.type !== 'space' && t.type !== 'def') starts.push(nl); nl += ((t.raw || '').match(/\n/g) || []).length; });
-  if (starts.length !== el.children.length) return;          // tidak 1:1 dengan elemen -> sinkron proporsional saja
-  const toSrc = n => (lineMap && lineMap.length ? lineMap[Math.min(n, lineMap.length - 1)] : n);   // koordinat teks asli (sebelum ::: diolah)
-  el._srcLines = starts.map(toSrc);
-  Array.from(el.children).forEach((k, i) => { k.dataset.srcLine = el._srcLines[i]; });
-}
-function retagSourceLines(el) {
-  if (el._srcLines && el._srcLines.length === el.children.length)
-    Array.from(el.children).forEach((k, i) => { k.dataset.srcLine = el._srcLines[i]; });
-}
-
-function escapeCodeForAttribute(str) {
-  return str.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$');
 }
 
 function displayArticle(articleId) {
@@ -1266,6 +1122,7 @@ function displayArticle(articleId) {
   currentArticleId = article.id;
   activeVaultId = article.vaultId;
   document.getElementById('sidebar-vault-select').value = activeVaultId;
+  updateActiveVaultTag(activeVaultId);
 
   const vaultObj = vaults.find(v => v.id === article.vaultId);
 
@@ -1293,10 +1150,271 @@ function displayArticle(articleId) {
   readerEl._rxMem = {};
   renderMarkdownAndMath(readerEl, article.content);
 
-  generateTOC(article.content);
+  const readTimeEl = document.getElementById('reader-read-time');
+  if (readTimeEl) {
+    const mins = estimateReadingTime(article.content);
+    readTimeEl.innerHTML = `<i class="fa-regular fa-clock"></i>~${mins} menit baca`;
+    readTimeEl.classList.remove('hidden');
+  }
+
+  setupHeadingAnchors(readerEl);
+  generateTOC();
+  renderBacklinks(article);
+  renderPrevNextNav(article);
   renderFolderTreeNav();
   syncArticleHash(article.id);
   applyPendingAnchor();
+  scheduleReaderScrollSync();
+}
+
+let _toastTimer = null;
+function showToast(msg) {
+  let el = document.getElementById('tw-toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'tw-toast';
+    el.className = 'tw-toast';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.classList.add('is-show');
+  if (_toastTimer) clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.remove('is-show'), 1800);
+}
+
+function getCleanHeadingText(h) {
+  const clone = h.cloneNode(true);
+  clone.querySelectorAll('.katex-mathml, .heading-anchor').forEach(n => n.remove());
+  return clone.textContent.trim();
+}
+
+function estimateReadingTime(md) {
+  const cleaned = String(md || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/~~~[\s\S]*?~~~/g, ' ')
+    .replace(/\$\$[\s\S]*?\$\$/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#*_>|~=-]/g, ' ');
+  const words = cleaned.trim() ? cleaned.trim().split(/\s+/).length : 0;
+  return Math.max(1, Math.round(words / 200));
+}
+
+function setupHeadingAnchors(readerEl) {
+  if (!readerEl) return;
+  const used = new Map();
+  const heads = Array.from(readerEl.querySelectorAll('h1, h2, h3'))
+    .filter(h => window.getComputedStyle(h).display !== 'none');
+
+  heads.forEach((h, idx) => {
+    const rawText = getCleanHeadingText(h);
+    const base = slugify(rawText) || `bagian-${idx + 1}`;
+    const n = (used.get(base) || 0) + 1;
+    used.set(base, n);
+    h.id = n === 1 ? base : `${base}-${n}`;
+
+    if (h.tagName === 'H2' || h.tagName === 'H3') {
+      h.querySelectorAll('.heading-anchor').forEach(b => b.remove());
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'heading-anchor';
+      btn.textContent = '#';
+      btn.title = 'Salin link bagian';
+      btn.setAttribute('aria-label', 'Salin link bagian');
+      btn.addEventListener('click', async ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const hash = `#/a/${encodeURIComponent(currentArticleId)}#${encodeURIComponent(h.id)}`;
+        const url = `${location.origin}${location.pathname}${hash}`;
+        try {
+          if (location.hash !== hash) history.replaceState(null, '', hash);
+        } catch (_) {}
+        let copied = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try { await navigator.clipboard.writeText(url); copied = true; } catch (_) {}
+        }
+        if (!copied) {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = url;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = document.execCommand('copy');
+            ta.remove();
+          } catch (_) {}
+        }
+        showToast(copied ? 'Link bagian disalin' : 'Gagal menyalin link');
+      });
+      h.appendChild(btn);
+    }
+  });
+}
+
+function renderPrevNextNav(article) {
+  const nav = document.getElementById('reader-prev-next');
+  if (!nav || !article) return;
+  const sameVault = articles
+    .filter(a => a.vaultId === article.vaultId)
+    .slice()
+    .sort((a, b) => {
+      const fa = (a.folderPath || 'root').localeCompare(b.folderPath || 'root', 'id');
+      if (fa !== 0) return fa;
+      return String(a.title || '').localeCompare(String(b.title || ''), 'id');
+    });
+
+  const idx = sameVault.findIndex(a => a.id === article.id);
+  const prev = idx > 0 ? sameVault[idx - 1] : null;
+  const next = idx >= 0 && idx < sameVault.length - 1 ? sameVault[idx + 1] : null;
+
+  if (!prev && !next) {
+    nav.innerHTML = '';
+    nav.classList.add('hidden');
+    return;
+  }
+
+  nav.classList.remove('hidden');
+  nav.innerHTML =
+    `<div class="pn-grid">` +
+      (prev
+        ? `<button type="button" class="pn-card pn-prev" data-nav-id="${escapeHtml(prev.id)}">` +
+            `<span class="pn-label">&larr; Sebelumnya</span>` +
+            `<span class="pn-title">${escapeHtml(prev.title)}</span>` +
+            `<span class="pn-folder">docs/${escapeHtml(prev.folderPath || 'root')}</span>` +
+          `</button>`
+        : `<div></div>`) +
+      (next
+        ? `<button type="button" class="pn-card pn-next" data-nav-id="${escapeHtml(next.id)}">` +
+            `<span class="pn-label">Berikutnya &rarr;</span>` +
+            `<span class="pn-title">${escapeHtml(next.title)}</span>` +
+            `<span class="pn-folder">docs/${escapeHtml(next.folderPath || 'root')}</span>` +
+          `</button>`
+        : `<div></div>`) +
+    `</div>`;
+
+  nav.querySelectorAll('[data-nav-id]').forEach(btn => {
+    btn.addEventListener('click', () => openArticle(btn.dataset.navId));
+  });
+}
+
+function renderBacklinks(article) {
+  const sec = document.getElementById('reader-backlinks');
+  if (!sec || !article) return;
+
+  const refs = [];
+  const wikiLinkRe = /\[\[([^\]\n]+?)\]\]/g;
+  articles.forEach(other => {
+    if (!other || other.id === article.id) return;
+    const stripped = String(other.content || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/~~~[\s\S]*?~~~/g, ' ');
+    let m;
+    wikiLinkRe.lastIndex = 0;
+    while ((m = wikiLinkRe.exec(stripped))) {
+      const targetPart = m[1].split('|')[0];
+      const refName = targetPart.split('#')[0].trim();
+      const resolved = typeof findArticleByRef === 'function' ? findArticleByRef(refName) : null;
+      if (resolved && resolved.id === article.id) {
+        refs.push(other);
+        break;
+      }
+    }
+  });
+
+  if (!refs.length) {
+    sec.innerHTML = '';
+    sec.classList.add('hidden');
+    return;
+  }
+
+  sec.classList.remove('hidden');
+  sec.innerHTML =
+    `<div class="bl-title"><i class="fa-solid fa-link"></i><span>Dirujuk oleh (${refs.length})</span></div>` +
+    `<div class="bl-list">` +
+      refs.map(r =>
+        `<button type="button" class="bl-item" data-bl-id="${escapeHtml(r.id)}">` +
+          `<span class="bl-item-title">${escapeHtml(r.title)}</span>` +
+          `<span class="bl-item-path">docs/${escapeHtml(r.folderPath || 'root')}/${escapeHtml(r.id)}.md</span>` +
+        `</button>`
+      ).join('') +
+    `</div>`;
+
+  sec.querySelectorAll('[data-bl-id]').forEach(btn => {
+    btn.addEventListener('click', () => openArticle(btn.dataset.blId));
+  });
+}
+
+let _tocItems = [];
+let _scrollSpyBound = false;
+let _scrollSpyRaf = 0;
+
+function updateReaderScrollUI() {
+  _scrollSpyRaf = 0;
+  const viewReader = document.getElementById('view-reader');
+  const bar = document.getElementById('read-progress-bar');
+  const mainEl = document.querySelector('main');
+  const inReader = !!(viewReader && !viewReader.classList.contains('hidden'));
+
+  if (!inReader) {
+    if (bar) {
+      bar.classList.remove('is-visible');
+      bar.style.width = '0%';
+    }
+    return;
+  }
+
+  if (bar && mainEl) {
+    const maxScroll = mainEl.scrollHeight - mainEl.clientHeight;
+    const pct = maxScroll > 0 ? Math.min(100, Math.max(0, (mainEl.scrollTop / maxScroll) * 100)) : 100;
+    bar.style.width = `${pct.toFixed(2)}%`;
+    bar.classList.add('is-visible');
+  }
+
+  if (!_tocItems.length || !mainEl) return;
+  const mainRect = mainEl.getBoundingClientRect();
+  const threshold = mainRect.top + 120;
+  let activeIdx = 0;
+
+  for (let i = 0; i < _tocItems.length; i++) {
+    const top = _tocItems[i].heading.getBoundingClientRect().top;
+    if (top <= threshold) activeIdx = i;
+    else break;
+  }
+  if (mainEl.scrollHeight - mainEl.clientHeight > 0 && mainEl.scrollTop + mainEl.clientHeight >= mainEl.scrollHeight - 24) {
+    activeIdx = _tocItems.length - 1;
+  }
+
+  const toc = document.getElementById('reader-toc');
+  _tocItems.forEach((item, idx) => {
+    const isAct = idx === activeIdx;
+    item.li.classList.toggle('toc-active', isAct);
+    if (isAct && toc && toc.scrollHeight > toc.clientHeight) {
+      const liTop = item.li.offsetTop;
+      const liBottom = liTop + item.li.offsetHeight;
+      const viewTop = toc.scrollTop;
+      const viewBottom = viewTop + toc.clientHeight;
+      if (liTop < viewTop + 12) toc.scrollTop = Math.max(0, liTop - 16);
+      else if (liBottom > viewBottom - 12) toc.scrollTop = liBottom - toc.clientHeight + 16;
+    }
+  });
+}
+
+function scheduleReaderScrollSync() {
+  if (_scrollSpyRaf) return;
+  _scrollSpyRaf = requestAnimationFrame(updateReaderScrollUI);
+}
+
+function initReaderScrollTracking() {
+  if (_scrollSpyBound) return;
+  _scrollSpyBound = true;
+  const mainEl = document.querySelector('main');
+  if (mainEl) mainEl.addEventListener('scroll', scheduleReaderScrollSync, { passive: true });
+  window.addEventListener('scroll', scheduleReaderScrollSync, { passive: true });
+  window.addEventListener('resize', scheduleReaderScrollSync, { passive: true });
 }
 
 // Daftar isi dibangun dari heading hasil render (akurat: abaikan komentar '#' di blok kode, rumus ikut benar).
@@ -1305,6 +1423,7 @@ function generateTOC() {
   const details = document.getElementById('toc-details');
   const countEl = document.getElementById('toc-count');
   toc.innerHTML = '';
+  _tocItems = [];
 
   const heads = Array.from(document.querySelectorAll('#reader-markdown h1, #reader-markdown h2, #reader-markdown h3'))
     .filter(h => window.getComputedStyle(h).display !== 'none');
@@ -1314,185 +1433,26 @@ function generateTOC() {
     toc.innerHTML = '<li class="text-slate-500 italic">Tidak ada sub-judul</li>';
   } else {
     heads.forEach(h => {
-      const clone = h.cloneNode(true);
-      clone.querySelectorAll('.katex-mathml').forEach(n => n.remove());
       const level = parseInt(h.tagName[1], 10);
       const li = document.createElement('li');
-      li.style.paddingLeft = `${(level - 1) * 0.6}rem`;
+      li.style.paddingLeft = `${(level - 1) * 0.6 + 0.45}rem`;
+      li.dataset.targetId = h.id || '';
       li.className = 'hover:text-amber-400 cursor-pointer truncate transition';
-      li.textContent = clone.textContent.trim();
+      li.textContent = getCleanHeadingText(h);
       li.onclick = () => {
         h.scrollIntoView({ behavior: 'smooth', block: 'start' });
         if (!desktopMQ.matches && details) details.open = false;   // HP: lipat setelah memilih
       };
       toc.appendChild(li);
+      _tocItems.push({ heading: h, li });
     });
   }
   if (details) details.open = desktopMQ.matches;                  // desktop terbuka, HP terlipat
 }
 
 /* ==========================================================================
-    8. SNIPPET & LIVE PREVIEW
+    8. FILTER TAG SIDEBAR (BISA DILIPAT)
     ========================================================================== */
-function insertSnippet(type) {
-  const textarea = document.getElementById('editor-content');
-  const start = textarea.selectionStart;
-  const end = textarea.selectionEnd;
-  let snippet = "";
-
-  if (type === 'table') {
-    snippet = `\n| Header 1 | Header 2 |\n| :--- | :--- |\n| Data A | Data B |\n`;
-  } else if (type === 'math') {
-    snippet = `\n$$ G_{\\mu\\nu} + \\Lambda g_{\\mu\\nu} = \\frac{8\\pi G}{c^4} T_{\\mu\\nu} $$\n`;
-  } else if (type === 'graph') {
-    snippet = `\n$$f(x) = \\htmlData{param=a}{a}\\, x^2$$\n\n\`\`\`graph\na = 1 [-3, 3]\nf(x) = a*x^2\n\`\`\`\n`;
-  } else if (type === 'reactive') {
-    snippet = `\n$$\\fn{f(x) = x^{2}}$$\n\nDengan $x = \\var{x = 3 [-10, 10]}$ maka $f(\\var{x}) = \\val{f(x)}$.\n\nHasilnya bisa dipakai di rumus lain: $y = \\calc{y = f(x) + 1}$, sehingga $y^{2} = \\val{y^{2}}$.\n`;
-  } else if (type === 'steps') {
-    snippet = `\n\`\`\`steps\ntitle: Contoh slide rumus\nax^2+bx+c=0 | Persamaan awal\nx^2+\\frac{b}{a}x+\\frac{c}{a}=0 | Bagi kedua ruas dengan a\nx=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}\n\`\`\`\n`;
-  } else if (type === 'python') {
-    snippet = `\n\`\`\`python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\nx = np.linspace(0, 10, 100)\nplt.plot(x, np.sin(x))\nplt.show()\n\`\`\`\n`;
-  }
-
-  if (EXTRA_SNIPPETS[type]) snippet = EXTRA_SNIPPETS[type];
-  if (!snippet) return;
-
-  textarea.value = textarea.value.substring(0, start) + snippet + textarea.value.substring(end);
-  updateLivePreview();
-}
-
-/* ===== RENDER MANUAL (seperti tombol Compile di Overleaf) =====
-   Mengetik tidak lagi memicu render (marked + KaTeX + graph + steps + flow + glosarium
-   untuk SELURUH dokumen) di setiap tombol. Render dijalankan lewat tombol Render,
-   Ctrl/Cmd+Enter, atau (opsional) Auto-render dengan debounce. */
-let editorAutoTimer = null;
-const EDITOR_AUTO_DELAY = 900;
-
-function editorAutoOn() { try { return localStorage.getItem('tw-autorender') === '1'; } catch (_) { return false; } }
-
-function setEditorStatus(state) {   // 'dirty' | 'clean' | 'busy'
-  const st = document.getElementById('editor-render-status');
-  const btn = document.getElementById('editor-render-btn');
-  if (!st || !btn) return;
-  st.classList.toggle('dirty', state === 'dirty');
-  st.textContent = state === 'dirty' ? 'Belum dirender' : state === 'busy' ? 'Merender…' : 'Tersinkron';
-  btn.disabled = state === 'busy';
-  btn.classList.toggle('opacity-60', state === 'busy');
-}
-
-function onEditorInput() {
-  setEditorStatus('dirty');
-  if (editorAutoOn()) {
-    clearTimeout(editorAutoTimer);
-    editorAutoTimer = setTimeout(renderEditorNow, EDITOR_AUTO_DELAY);
-  }
-}
-
-function renderEditorNow() {
-  clearTimeout(editorAutoTimer);
-  setEditorStatus('busy');
-  // beri browser satu frame untuk menampilkan status "Merender…" sebelum thread tersita
-  requestAnimationFrame(() => setTimeout(updateLivePreview, 0));
-}
-
-function setEditorAuto(on) {
-  try { localStorage.setItem('tw-autorender', on ? '1' : '0'); } catch (_) {}
-  if (on && document.getElementById('editor-render-status')?.classList.contains('dirty')) renderEditorNow();
-}
-
-function initEditorRender() {
-  const ta = document.getElementById('editor-content');
-  const cb = document.getElementById('editor-autorender');
-  if (cb) cb.checked = editorAutoOn();
-  if (ta) ta.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); renderEditorNow(); }
-  });
-  initEditorSync();
-  initEditorUi();                                                                // sembunyikan toolbar/info/tag + popover matriks
-  if (window.TWHighlight && ta) TWHighlight.attach(ta, document.getElementById('editor-highlight'));   // highlight.js
-}
-
-// Render langsung (sinkron). Dipakai tombol Render, buka editor, sisip snippet, dll.
-function updateLivePreview() {
-  const inputContent = document.getElementById('editor-content').value;
-  const previewContainer = document.getElementById('editor-live-preview');
-  const keepScroll = previewContainer.scrollTop;
-  try {
-    renderMarkdownAndMath(previewContainer, inputContent);
-  } finally {
-    // setelah render: ikuti posisi editor (jika ada peta baris), kalau tidak pertahankan scroll lama
-    const canSync = EdSync.driver !== 'pv' && edSyncOn() && edSideBySide() && previewContainer.querySelector(':scope > [data-src-line]');
-    if (canSync) { EdSync.dirty = true; edSyncToPreview(); } else previewContainer.scrollTop = keepScroll;
-    setEditorStatus('clean');
-  }
-}
-
-/* ===== PENOLONG MATRIKS (popover di toolbar) =====
-   Rumus biasa  : $$ A = \begin{bmatrix} ... \end{bmatrix} $$
-   Variabel scrub: $$ A = \mat{A = [1, 0; 0, 1]} $$   (angka bisa di-drag, bisa dipakai di \val{det(A)} dst.)
-   Scrub + grafik: ditambah blok ```graph dengan `transform: A` (hanya 2×2) */
-function readMatrixOpts() {
-  const g = id => document.getElementById(id), n = (id, lo, hi) => Math.max(lo, Math.min(hi, parseInt(g(id).value, 10) || lo));
-  const o = { rows: n('mx-rows', 1, 6), cols: n('mx-cols', 1, 6), env: g('mx-env').value, fill: g('mx-fill').value, mode: g('mx-mode').value,
-              name: (g('mx-name').value || '').replace(/[^A-Za-z0-9_]/g, '').replace(/^[0-9_]+/, '') };
-  if (o.mode === 'graph') { o.rows = o.cols = 2; }                         // grafik transformasi: 2×2
-  if (o.mode !== 'plain' && o.fill === 'sym') o.fill = 'identity';           // \mat butuh angka
-  if (o.mode !== 'plain' && !o.name) o.name = 'A';
-  return o;
-}
-function buildMatrixMarkdown(o) {
-  const val = (i, j) => (o.fill === 'zero' ? 0 : i === j ? 1 : 0);
-  const grid = Array.from({ length: o.rows }, (_, i) => Array.from({ length: o.cols }, (_, j) => (o.fill === 'sym' ? 'a_{' + (i + 1) + (j + 1) + '}' : String(val(i, j)))));
-  if (o.mode === 'plain') {
-    const body = grid.map(r => r.join(' & ')).join(' \\\\\n');
-    return '\n$$\n' + (o.name ? o.name + ' = ' : '') + '\\begin{' + o.env + '}\n' + body + '\n\\end{' + o.env + '}\n$$\n';
-  }
-  const lit = '[' + grid.map(r => r.join(', ')).join('; ') + ']';
-  let s = '\n$$' + o.name + ' = \\mat{' + o.name + ' = ' + lit + '}$$\n';
-  if (o.mode === 'graph') s += '\n```graph\ntransform: ' + o.name + '\nvector: 1, 1\n```\n';
-  return s;
-}
-function updateMatrixPreview() {
-  const g = id => document.getElementById(id), mode = g('mx-mode').value;
-  const sq = mode === 'graph', plain = mode === 'plain';
-  g('mx-rows').disabled = g('mx-cols').disabled = sq;
-  if (sq) { g('mx-rows').value = 2; g('mx-cols').value = 2; }
-  g('mx-env').disabled = !plain;
-  g('mx-fill').querySelector('option[value="sym"]').disabled = !plain;
-  g('mx-name').placeholder = plain ? '(tanpa nama)' : 'A';
-  g('mx-preview').textContent = buildMatrixMarkdown(readMatrixOpts()).trim();
-}
-function toggleMatrixPopover(force) {
-  const pop = document.getElementById('matrix-pop'); if (!pop) return;
-  const open = force === undefined ? pop.classList.contains('hidden') : !!force;
-  pop.classList.toggle('hidden', !open);
-  if (open) updateMatrixPreview();
-}
-const closeMatrixPopover = () => toggleMatrixPopover(false);
-function insertMatrixFromPopover() {
-  const ta = document.getElementById('editor-content'), md = buildMatrixMarkdown(readMatrixOpts());
-  const s = ta.selectionStart, e = ta.selectionEnd;
-  ta.value = ta.value.substring(0, s) + md + ta.value.substring(e);
-  ta.focus(); ta.setSelectionRange(s + md.length, s + md.length);
-  closeMatrixPopover(); updateLivePreview();
-}
-
-/* ===== SEMBUNYIKAN BAR WIDGET / INFO ARTIKEL / FILTER TAG (kanvas editor lebih luas) ===== */
-function toggleEditorToolbar(force) {
-  const tb = document.getElementById('editor-toolbar'); if (!tb) return;
-  const c = force === undefined ? !tb.classList.contains('tb-collapsed') : !!force;
-  tb.classList.toggle('tb-collapsed', c);
-  const b = document.getElementById('toolbar-toggle'); if (b) b.setAttribute('aria-expanded', String(!c));
-  if (c) closeMatrixPopover();
-  try { localStorage.setItem('tw-toolbar-collapsed', c ? '1' : '0'); } catch (_) {}
-}
-function toggleEditorMeta(force) {
-  const f = document.getElementById('article-editor-form'); if (!f) return;
-  const c = force === undefined ? !f.classList.contains('meta-hidden') : !!force;
-  f.classList.toggle('meta-hidden', c);
-  const b = document.getElementById('meta-toggle'); if (b) b.setAttribute('aria-expanded', String(!c));
-  try { localStorage.setItem('tw-meta-collapsed', c ? '1' : '0'); } catch (_) {}
-}
 function updateTagFilterSummary() {
   const wrap = document.getElementById('sidebar-tag-wrap'), a = document.getElementById('tagfilter-active'); if (!wrap || !a) return;
   const active = typeof activeTagFilter === 'string' && activeTagFilter !== 'All';
@@ -1507,17 +1467,10 @@ function toggleTagFilter(force) {
   try { localStorage.setItem('tw-tagfilter-collapsed', c ? '1' : '0'); } catch (_) {}
   updateTagFilterSummary();
 }
-function initEditorUi() {
-  const saved = k => { try { return localStorage.getItem(k) === '1'; } catch (_) { return false; } };
-  toggleEditorToolbar(saved('tw-toolbar-collapsed')); toggleEditorMeta(saved('tw-meta-collapsed')); toggleTagFilter(saved('tw-tagfilter-collapsed'));
-  const form = document.getElementById('article-editor-form');
-  if (form) form.addEventListener('invalid', () => { if (form.classList.contains('meta-hidden')) toggleEditorMeta(false); }, true);   // kolom wajib kosong tapi tersembunyi -> tampilkan
-  ['mx-rows', 'mx-cols', 'mx-name', 'mx-fill', 'mx-env', 'mx-mode'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', updateMatrixPreview); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMatrixPopover(); });
-  document.addEventListener('pointerdown', e => {
-    const pop = document.getElementById('matrix-pop');
-    if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('[data-matrix-btn]')) closeMatrixPopover();
-  });
+function initTagFilterUi() {
+  let collapsed = false;
+  try { collapsed = localStorage.getItem('tw-tagfilter-collapsed') === '1'; } catch (_) {}
+  toggleTagFilter(collapsed);
 }
 
 /* ===== VARIABEL REAKTIF DI DALAM RUMUS (gaya Observable / Pluto) =====
@@ -1962,301 +1915,9 @@ function setupReactiveMath(root) {
   hosts.forEach(H => { if (H.calls.some(c => (c.name === 'var' || c.name === 'sym' || c.name === 'rv' || c.name === 'mat') && c.d && (R.vars[c.d.name] || R.rvs[c.d.name] || R.mats[c.d.name]))) rxBind(R, H); });
 }
 
-/* ===== SINKRON SCROLL EDITOR <-> PRATINJAU =====
-   Peta: baris sumber -> blok hasil render (renderMarkdownAndMath memberi data-src-line pada tiap blok level atas).
-   Posisi di dalam blok diinterpolasi linear. Peta dihitung saat Render, jadi setelah mengetik banyak
-   sebelum Render, posisi bisa meleset sedikit sampai Render berikutnya. */
-const EdSync = { offs: null, contentH: 0, nLines: 0, dirty: true, driver: null, raf: 0 };
-const edSyncOn = () => { try { return localStorage.getItem('tw-syncscroll') !== '0'; } catch (_) { return true; } };
-const edSideBySide = () => window.matchMedia('(min-width: 768px)').matches;
-
-function edLineOffsets() {          // posisi piksel awal tiap baris sumber di textarea (termasuk baris yang terlipat/wrap)
-  const ta = document.getElementById('editor-content');
-  if (!ta || !ta.clientWidth) return null;
-  if (EdSync.offs && !EdSync.dirty && EdSync.w === ta.clientWidth) return EdSync.offs;
-  let m = document.getElementById('ed-mirror');
-  if (!m) { m = document.createElement('div'); m.id = 'ed-mirror'; m.setAttribute('aria-hidden', 'true'); document.body.appendChild(m); }
-  const cs = getComputedStyle(ta);
-  m.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;left:-99999px;top:0;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:break-word;word-wrap:break-word;border:0;';
-  ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'tabSize', 'paddingLeft', 'paddingRight', 'paddingTop', 'paddingBottom']
-    .forEach(k => { m.style[k] = cs[k]; });
-  m.style.width = ta.clientWidth + 'px';
-  const lines = ta.value.split('\n'), frag = document.createDocumentFragment();
-  lines.forEach(l => { const d = document.createElement('div'); d.textContent = l || '\u200b'; frag.appendChild(d); });
-  m.textContent = ''; m.appendChild(frag);
-  EdSync.offs = Array.from(m.children, d => d.offsetTop);
-  EdSync.contentH = m.scrollHeight; EdSync.nLines = lines.length; EdSync.w = ta.clientWidth; EdSync.dirty = false;
-  m.textContent = '';
-  return EdSync.offs;
-}
-function edYToLine(y) {
-  const o = EdSync.offs; let lo = 0, hi = o.length - 1;
-  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (o[mid] <= y) lo = mid; else hi = mid - 1; }
-  const nx = lo + 1 < o.length ? o[lo + 1] : EdSync.contentH;
-  return lo + (y - o[lo]) / Math.max(1, nx - o[lo]);
-}
-function edLineToY(line) {
-  const o = EdSync.offs, i = Math.max(0, Math.min(o.length - 1, Math.floor(line)));
-  const nx = i + 1 < o.length ? o[i + 1] : EdSync.contentH;
-  return o[i] + (nx - o[i]) * Math.max(0, Math.min(1, line - i));
-}
-function edInterp(xs, ys, x) {        // interpolasi linear sepotong-sepotong, xs menaik
-  const n = xs.length; if (!n) return 0;
-  if (x <= xs[0]) return ys[0]; if (x >= xs[n - 1]) return ys[n - 1];
-  let lo = 0, hi = n - 1;
-  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (xs[mid] <= x) lo = mid; else hi = mid; }
-  const d = xs[hi] - xs[lo]; return d ? ys[lo] + (ys[hi] - ys[lo]) * (x - xs[lo]) / d : ys[lo];
-}
-function pvAnchors() {
-  const pv = document.getElementById('editor-live-preview');
-  const els = pv.querySelectorAll(':scope > [data-src-line]');
-  if (!els.length) return null;
-  const base = pv.getBoundingClientRect().top - pv.scrollTop, lines = [], tops = [];
-  els.forEach(e => { lines.push(+e.dataset.srcLine); tops.push(e.getBoundingClientRect().top - base); });
-  if (lines[0] > 0) { lines.unshift(0); tops.unshift(0); }
-  lines.push(Math.max(EdSync.nLines, lines[lines.length - 1] + 1)); tops.push(pv.scrollHeight);
-  return { lines, tops };
-}
-function edSyncToPreview() {
-  const ta = document.getElementById('editor-content'), pv = document.getElementById('editor-live-preview');
-  if (!edLineOffsets()) return;
-  const maxT = ta.scrollHeight - ta.clientHeight;
-  if (maxT > 0 && ta.scrollTop >= maxT - 1) { pv.scrollTop = pv.scrollHeight; return; }
-  const A = pvAnchors();
-  if (!A) { pv.scrollTop = maxT > 0 ? (ta.scrollTop / maxT) * (pv.scrollHeight - pv.clientHeight) : 0; return; }
-  pv.scrollTop = edInterp(A.lines, A.tops, edYToLine(ta.scrollTop));
-}
-function pvSyncToEditor() {
-  const ta = document.getElementById('editor-content'), pv = document.getElementById('editor-live-preview');
-  if (!edLineOffsets()) return;
-  const maxP = pv.scrollHeight - pv.clientHeight;
-  if (maxP > 0 && pv.scrollTop >= maxP - 1) { ta.scrollTop = ta.scrollHeight; return; }
-  const A = pvAnchors();
-  if (!A) { ta.scrollTop = maxP > 0 ? (pv.scrollTop / maxP) * (ta.scrollHeight - ta.clientHeight) : 0; return; }
-  ta.scrollTop = edLineToY(edInterp(A.tops, A.lines, pv.scrollTop));
-}
-function setEditorSync(on) { try { localStorage.setItem('tw-syncscroll', on ? '1' : '0'); } catch (_) {} if (on) edSyncToPreview(); }
-
-function initEditorSync() {
-  const ta = document.getElementById('editor-content'), pv = document.getElementById('editor-live-preview');
-  const cb = document.getElementById('editor-syncscroll');
-  if (!ta || !pv) return;
-  if (cb) cb.checked = edSyncOn();
-  const drive = who => () => { EdSync.driver = who; };
-  [['pointerenter', 'ta'], ['wheel', 'ta'], ['touchstart', 'ta'], ['focus', 'ta']].forEach(([ev, w]) => ta.addEventListener(ev, drive(w), { passive: true }));
-  [['pointerenter', 'pv'], ['wheel', 'pv'], ['touchstart', 'pv']].forEach(([ev, w]) => pv.addEventListener(ev, drive(w), { passive: true }));
-  const go = (who, fn) => () => {
-    if (EdSync.driver !== who || !edSyncOn() || !edSideBySide() || EdSync.raf) return;
-    EdSync.raf = requestAnimationFrame(() => { EdSync.raf = 0; if (EdSync.driver === who) fn(); });   // satu pembaruan per frame
-  };
-  ta.addEventListener('scroll', go('ta', edSyncToPreview), { passive: true });
-  pv.addEventListener('scroll', go('pv', pvSyncToEditor), { passive: true });
-  ta.addEventListener('input', () => { EdSync.dirty = true; });
-  window.addEventListener('resize', () => { EdSync.dirty = true; });
-  if (window.ResizeObserver) new ResizeObserver(() => { EdSync.dirty = true; }).observe(ta);
-}
-
-if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', initEditorRender);
-else initEditorRender();
-
-
 function handleSearch() {
   const query = document.getElementById('wiki-search-input').value;
   renderFolderTreeNav(query);
-}
-
-/* ==========================================================================
-    9. EDITOR: SIMPAN ARTIKEL VIA UPSERT
-    ========================================================================== */
-function applyEditorMode() {
-  document.getElementById('editor-submit-btn-text').textContent = isAdminLoggedIn ? 'Simpan Artikel' : 'Kirim Usulan';
-  document.getElementById('editor-note').value = '';
-}
-
-function createNewArticle() {
-  if (!currentUser) { promptAdminLogin(); return; }
-  if (!vaults.length) { alert(isAdminLoggedIn ? 'Buat vault terlebih dahulu (tombol "Tambah Vault").' : 'Belum ada vault.'); return; }
-  document.getElementById('editor-page-heading').textContent = isAdminLoggedIn ? "Tulis Artikel Baru" : "Usulkan Artikel Baru";
-  document.getElementById('editor-vault').value = activeVaultId;
-  document.getElementById('editor-folder').value = `${activeVaultId}/topik`;
-  document.getElementById('editor-id').value = "";
-  document.getElementById('editor-id').readOnly = false;
-  document.getElementById('editor-title').value = "";
-  document.getElementById('editor-tags').value = "kuantum, matematika";
-  document.getElementById('editor-content').value = `# Judul Artikel\n\nTulis isi markdown, rumus $E=mc^2$, atau paste gambar (Ctrl+V) di sini...`;
-  applyEditorMode();
-  switchTab('editor');
-}
-
-function editCurrentArticle() {
-  if (!currentUser) { promptAdminLogin(); return; }
-  const article = articles.find(a => a.id === currentArticleId);
-  if (!article) return;
-
-  document.getElementById('editor-page-heading').textContent = (isAdminLoggedIn ? 'Edit Artikel: ' : 'Usulkan Edit: ') + article.title;
-  document.getElementById('editor-vault').value = article.vaultId;
-  document.getElementById('editor-folder').value = article.folderPath || '';
-  document.getElementById('editor-id').value = article.id;
-  document.getElementById('editor-id').readOnly = true;
-  document.getElementById('editor-title').value = article.title;
-  document.getElementById('editor-tags').value = article.tags ? article.tags.join(', ') : '';
-  document.getElementById('editor-content').value = article.content;
-  applyEditorMode();
-  switchTab('editor');
-}
-
-async function handleEditorSubmit(e) {
-  e.preventDefault();
-  if (!currentUser) { promptAdminLogin(); return; }
-
-  const idField = document.getElementById('editor-id');
-  const id = idField.value.trim().toLowerCase().replace(/\s+/g, '-');
-  const isNew = !idField.readOnly;
-  const existing = articles.find(a => a.id === id);
-  const fields = {
-    id,
-    vaultId: document.getElementById('editor-vault').value,
-    folderPath: document.getElementById('editor-folder').value.trim() || 'root',
-    title: document.getElementById('editor-title').value.trim(),
-    tags: document.getElementById('editor-tags').value.split(',').map(t => t.trim()).filter(Boolean),
-    content: document.getElementById('editor-content').value
-  };
-  const btn = document.querySelector('#article-editor-form button[type="submit"]');
-
-  /* ---- Kontributor: kirim usulan ke tabel `proposals` ---- */
-  if (!isAdminLoggedIn) {
-    if (isNew && existing) { alert(`ID "${id}" sudah dipakai artikel lain. Gunakan ID berbeda, atau buka artikelnya lalu pilih "Usulkan Edit".`); return; }
-    btn.disabled = true;
-    const { error } = await sb.from('proposals').insert({
-      article_id: id, vault_id: fields.vaultId, folder_path: fields.folderPath, title: fields.title,
-      content: fields.content, tags: fields.tags,
-      note: document.getElementById('editor-note').value.trim() || null,
-      author_name: displayName(),
-      base_updated_at: existing ? existing.updatedAt : null
-    });
-    btn.disabled = false;
-    if (error) { alert('Gagal mengirim usulan: ' + error.message); return; }
-    alert('Usulan terkirim. Admin akan meninjau sebelum diterbitkan.');
-    switchTab('proposals');
-    return;
-  }
-
-  /* ---- Admin: tulis langsung ke `articles` via upsert ---- */
-  if (isNew && existing && !confirm(`Artikel dengan ID "${id}" sudah ada. Timpa?`)) return;
-  btn.disabled = true;
-  // updated_at diisi otomatis oleh trigger database
-  const { data, error } = await sb.from('articles').upsert(articleToRow(fields), { onConflict: 'id' }).select().single();
-  btn.disabled = false;
-  if (error) { alert('Gagal menyimpan: ' + error.message); return; }
-
-  const saved = mapArticle(data);
-  const idx = articles.findIndex(a => a.id === saved.id);
-  if (idx >= 0) articles[idx] = saved; else articles.unshift(saved);
-
-  activeVaultId = saved.vaultId;
-  currentArticleId = saved.id;
-  renderVaultsGrid();
-  renderVaultSelectOptions();
-  renderSidebarTagChips();
-  displayArticle(saved.id);
-  switchTab('reader');
-}
-
-/* ==========================================================================
-    10. USULAN: daftar (kontributor = milik sendiri, admin = semua) & review admin
-    ========================================================================== */
-async function loadProposals() {
-  if (!currentUser) { proposals = []; updateProposalBadge(); return; }
-  const { data, error } = await sb.from('proposals').select('*').order('created_at', { ascending: false }).limit(100);
-  if (error) { console.warn('Gagal memuat usulan:', error.message); return; }
-  proposals = data;
-  updateProposalBadge();
-}
-
-function updateProposalBadge() {
-  const b = document.getElementById('proposal-badge');
-  if (!b) return;
-  const n = isAdminLoggedIn ? proposals.filter(p => p.status === 'pending').length : 0;
-  b.textContent = n;
-  b.classList.toggle('hidden', n === 0);
-}
-
-async function refreshProposalsView() { await loadProposals(); renderProposals(); }
-
-function renderProposals() {
-  const box = document.getElementById('proposal-cards');
-  document.getElementById('proposals-heading').textContent = isAdminLoggedIn ? 'Usulan Perubahan' : 'Usulan Saya';
-  document.getElementById('proposals-subheading').textContent = isAdminLoggedIn
-    ? 'Tinjau usulan kontributor. "Setujui" langsung menerbitkan ke artikel.'
-    : 'Status usulan yang pernah Anda kirim.';
-  if (!proposals.length) { box.innerHTML = '<p class="text-xs text-slate-500 italic">Belum ada usulan.</p>'; return; }
-
-  const sorted = [...proposals].sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1));
-  const badge = { pending: 'bg-amber-500/20 text-amber-400', approved: 'bg-emerald-500/20 text-emerald-400', rejected: 'bg-red-500/20 text-red-400' };
-  const label = { pending: 'MENUNGGU', approved: 'DISETUJUI', rejected: 'DITOLAK' };
-
-  box.innerHTML = sorted.map(p => {
-    const target = articles.find(a => a.id === p.article_id);
-    const changed = target && p.base_updated_at && new Date(target.updatedAt).getTime() !== new Date(p.base_updated_at).getTime();
-    const mine = currentUser && p.author_id === currentUser.id;
-    const pending = p.status === 'pending';
-    return `
-    <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="space-y-1">
-          <div class="flex items-center gap-2 text-xs font-mono text-slate-400">
-            <span class="px-2 py-0.5 rounded-full font-semibold ${badge[p.status]}">${label[p.status]}</span>
-            <span>${escapeHtml(p.author_name || 'anonim')}</span>
-            <span>· ${new Date(p.created_at).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}</span>
-          </div>
-          <h3 class="text-base font-bold text-white font-display">${escapeHtml(p.title)}</h3>
-          <p class="text-xs text-slate-400 font-mono">${target ? 'Edit artikel: ' + escapeHtml(target.title) : 'Artikel baru'} · docs/${escapeHtml(p.folder_path)}/${escapeHtml(p.article_id)}.md</p>
-          ${p.note ? `<p class="text-xs text-slate-300 italic">“${escapeHtml(p.note)}”</p>` : ''}
-          ${changed && pending ? '<p class="text-xs text-red-400"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Artikel sudah berubah sejak usulan ini dibuat; menyetujui akan menimpa versi saat ini.</p>' : ''}
-        </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button onclick="previewProposal('${p.id}')" class="px-3 py-1.5 text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700">Pratinjau</button>
-          ${pending && isAdminLoggedIn ? `
-            <button onclick="approveProposal('${p.id}')" class="px-3 py-1.5 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg">Setujui</button>
-            <button onclick="rejectProposal('${p.id}')" class="px-3 py-1.5 text-xs font-semibold text-red-400 bg-slate-800 hover:bg-slate-700 rounded-lg border border-red-500/30">Tolak</button>` : ''}
-          ${pending && mine && !isAdminLoggedIn ? `<button onclick="withdrawProposal('${p.id}')" class="px-3 py-1.5 text-xs font-semibold text-red-400 bg-slate-800 hover:bg-slate-700 rounded-lg border border-red-500/30">Tarik</button>` : ''}
-        </div>
-      </div>
-      <div id="pv-${p.id}" class="hidden wiki-content border-t border-slate-800 pt-4"></div>
-    </div>`;
-  }).join('');
-}
-
-function previewProposal(id) {
-  const p = proposals.find(x => x.id === id);
-  const el = document.getElementById('pv-' + id);
-  if (!p || !el) return;
-  if (!el.classList.contains('hidden')) { el.classList.add('hidden'); return; }
-  el._mpMem = {};
-  renderMarkdownAndMath(el, p.content);
-  el.classList.remove('hidden');
-}
-
-async function approveProposal(id) {
-  if (!confirm('Setujui dan terbitkan usulan ini?')) return;
-  const { error } = await sb.rpc('approve_proposal', { p_id: id });
-  if (error) { alert('Gagal menyetujui: ' + error.message); return; }
-  await loadData();
-  await refreshProposalsView();
-}
-
-async function rejectProposal(id) {
-  if (!confirm('Tolak usulan ini?')) return;
-  const { error } = await sb.from('proposals').update({ status: 'rejected', reviewed_at: new Date().toISOString() }).eq('id', id).eq('status', 'pending');
-  if (error) { alert('Gagal menolak: ' + error.message); return; }
-  await refreshProposalsView();
-}
-
-async function withdrawProposal(id) {
-  if (!confirm('Tarik usulan ini?')) return;
-  const { error } = await sb.from('proposals').delete().eq('id', id);
-  if (error) { alert('Gagal menarik usulan: ' + error.message); return; }
-  await refreshProposalsView();
 }
 
 function escapeHtml(text) {
@@ -2271,133 +1932,4 @@ function toggleWorkbenchDrawer() {
 function runWorkbenchCode() {
   const code = document.getElementById('workbench-editor').value;
   executePythonCode(code, 'workbench-output');
-}
-
-
-
-/* ==========================================================================
-    VAULT: TAMBAH & EDIT (nama, ID, kategori, poster, deskripsi)
-    ========================================================================== */
-let editingVaultId = null;
-
-function setVaultModalMode() {
-  const edit = !!editingVaultId;
-  document.getElementById('vault-modal-title').textContent = edit ? 'Edit Vault' : 'Buat Vault Baru';
-  document.getElementById('vault-submit-text').textContent = edit ? 'Simpan Perubahan' : 'Simpan Vault';
-  document.getElementById('vault-id-hint').classList.toggle('hidden', !edit);
-  document.getElementById('vault-poster-status').textContent = '';
-}
-
-function previewPoster() {
-  const img = document.getElementById('vault-poster-preview');
-  const url = document.getElementById('vaultPoster').value.trim();
-  img.onerror = () => img.classList.add('hidden');
-  if (url) { img.src = url; img.classList.remove('hidden'); } else { img.removeAttribute('src'); img.classList.add('hidden'); }
-}
-
-function openAddVaultModal() {
-  if (!isAdminLoggedIn) { promptAdminLogin(); return; }
-  editingVaultId = null;
-  document.getElementById('addVaultForm').reset();
-  setVaultModalMode();
-  previewPoster();
-  document.getElementById('addVaultModal').classList.remove('hidden');
-}
-
-function openEditVaultModal(id) {
-  if (!isAdminLoggedIn) { promptAdminLogin(); return; }
-  const v = vaults.find(x => x.id === id);
-  if (!v) return;
-  editingVaultId = id;
-  document.getElementById('addVaultForm').reset();
-  document.getElementById('vaultId').value = v.id;
-  document.getElementById('vaultTitle').value = v.title;
-  document.getElementById('vaultTag').value = v.tag;
-  document.getElementById('vaultPoster').value = v.posterUrl;
-  document.getElementById('vaultDescription').value = v.description;
-  setVaultModalMode();
-  previewPoster();
-  document.getElementById('addVaultModal').classList.remove('hidden');
-}
-
-function closeAddVaultModal() {
-  document.getElementById('addVaultModal').classList.add('hidden');
-  document.getElementById('addVaultForm').reset();
-  editingVaultId = null;
-}
-
-// Unggah gambar poster: kompres -> upload (provider terpilih) -> isi kolom URL
-async function handlePosterFile(e) {
-  const file = e.target.files && e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
-  if (!currentUser && IMAGE_CONFIG.provider === 'supabase') { promptAdminLogin(); return; }
-  const st = document.getElementById('vault-poster-status');
-  try {
-    st.textContent = 'Mengompres...';
-    const blob = await compressImage(file);
-    st.textContent = 'Mengunggah (' + fmtKB(file.size) + ' → ' + fmtKB(blob.size) + ')...';
-    const url = await uploadImage(blob);
-    document.getElementById('vaultPoster').value = url;
-    previewPoster();
-    st.textContent = 'Selesai: ' + fmtKB(blob.size);
-  } catch (err) {
-    st.textContent = 'Gagal: ' + err.message;
-  }
-}
-
-async function handleVaultSubmit(event) {
-  event.preventDefault();
-  if (!isAdminLoggedIn) { promptAdminLogin(); return; }
-  const fields = {
-    id: document.getElementById('vaultId').value.trim().toLowerCase().replace(/\s+/g, '-'),
-    title: document.getElementById('vaultTitle').value.trim(),
-    tag: document.getElementById('vaultTag').value.trim(),
-    posterUrl: document.getElementById('vaultPoster').value.trim(),
-    description: document.getElementById('vaultDescription').value.trim()
-  };
-
-  /* ---- Vault baru ---- */
-  if (!editingVaultId) {
-    const { data, error } = await sb.from('vaults').insert(vaultToRow(fields)).select().single();
-    if (error) {
-      alert(error.code === '23505' ? 'ID Vault sudah digunakan! Harap gunakan ID yang lain.' : 'Gagal menyimpan vault: ' + error.message);
-      return;
-    }
-    vaults.push(mapVault(data));
-    if (!activeVaultId) activeVaultId = data.id;
-    renderVaultsGrid();
-    renderVaultSelectOptions();
-    closeAddVaultModal();
-    return;
-  }
-
-  /* ---- Edit vault ---- */
-  const oldId = editingVaultId;
-  const idChanged = fields.id !== oldId;
-  if (idChanged && !confirm(`Ubah ID vault "${oldId}" menjadi "${fields.id}"?\nSemua artikel di vault ini ikut dipindahkan. Path folder artikel tidak berubah otomatis.`)) return;
-
-  const { data, error } = await sb.from('vaults').update(vaultToRow(fields)).eq('id', oldId).select().single();
-  if (error) {
-    const msg = error.code === '23505' ? 'ID Vault sudah digunakan! Harap gunakan ID yang lain.'
-      : error.code === '23503' ? 'Perubahan ID ditolak oleh relasi artikel. Jalankan ulang supabase-setup.sql (FK harus "on update cascade").'
-      : 'Gagal menyimpan: ' + error.message;
-    alert(msg);
-    return;
-  }
-
-  const updated = mapVault(data);
-  const i = vaults.findIndex(v => v.id === oldId);
-  if (i >= 0) vaults[i] = updated; else vaults.push(updated);
-  if (idChanged) {
-    articles.forEach(a => { if (a.vaultId === oldId) a.vaultId = updated.id; });
-    if (activeVaultId === oldId) activeVaultId = updated.id;
-    await loadProposals();
-  }
-  renderVaultsGrid();
-  renderVaultSelectOptions();
-  renderSidebarTagChips();
-  renderFolderTreeNav();
-  if (currentArticleId && articles.some(a => a.id === currentArticleId)) displayArticle(currentArticleId);
-  closeAddVaultModal();
 }

@@ -101,7 +101,7 @@ function preprocessMarkdown(src) {
     }
 
     /* --- pembuka fence --- */
-    const open = line.match(/^(\s{0,3})(`{3,}|~{3,})\s*([^\s`{]*)[ \t]*([^`\n]*)$/);
+    const open = line.match(/^(\s{0,3})(`{3,}|~{3,})\s*([^\s`;{]*)[ \t]*([^`\n]*)$/);
     if (open) {
       fence = { ch: open[2][0], len: open[2].length };
       const lang = open[3], extra = open[4].trim();
@@ -215,14 +215,20 @@ function parseFenceOpts(cls) {
   if (!m) return null;
   let raw = '';
   try { raw = decodeURIComponent(m[2] || ''); } catch (_) { raw = m[2] || ''; }
-  const opts = { lang: m[1].toLowerCase(), hide: false, norun: false, lines: false, title: '' };
+  const opts = { lang: m[1].toLowerCase(), hide: false, norun: false, lines: false, echoFalse: false, sympyScale: null, title: '' };
   const t = raw.match(/title\s*=\s*"([^"]*)"|title\s*=\s*'([^']*)'|title\s*=\s*(\S+)/i);
   if (t) opts.title = t[1] ?? t[2] ?? t[3] ?? '';
-  raw.replace(/title\s*=\s*("[^"]*"|'[^']*'|\S+)/ig, '').split(/\s+/).forEach(w => {
+  raw.replace(/title\s*=\s*("[^"]*"|'[^']*'|\S+)/ig, '').replace(/;/g, ' ').split(/\s+/).forEach(w => {
     w = w.toLowerCase();
     if (w === 'hide' || w === 'fold' || w === 'collapsed') opts.hide = true;
     if (w === 'norun' || w === 'static') opts.norun = true;
     if (w === 'lines' || w === 'ln') opts.lines = true;
+    if (w === 'echo=false') opts.echoFalse = true;
+    const sm = w.match(/^sympyscale=(\d*\.?\d+)$/);
+    if (sm) {
+      const val = parseFloat(sm[1]);
+      if (isFinite(val)) opts.sympyScale = Math.min(2.0, Math.max(0.5, val));
+    }
   });
   return opts;
 }
@@ -240,6 +246,10 @@ function highlightInto(code, hlName) {
 
 function setupCodeBlocks(root, opts = {}) {
   const allFolded = document.body.classList.contains('code-all-hidden');
+  root._pyCells = [];
+  if (root._pyAutoTimer) { clearTimeout(root._pyAutoTimer); root._pyAutoTimer = null; }
+  if (typeof resetPythonSession === 'function') resetPythonSession(root);
+  const autoRunIndices = [];
 
   root.querySelectorAll('pre > code').forEach(code => {
     const pre = code.parentElement;
@@ -264,7 +274,7 @@ function setupCodeBlocks(root, opts = {}) {
     }
 
     const wrap = document.createElement('div');
-    wrap.className = 'cb' + (isPy ? ' cb-run' : '');
+    wrap.className = 'cb' + (isPy ? ' cb-run' : '') + (isPy && o.echoFalse ? ' cb-echo-false' : '');
     wrap.dataset.lang = def.hl || o.lang;
 
     const head = document.createElement('div');
@@ -285,12 +295,31 @@ function setupCodeBlocks(root, opts = {}) {
     let out = null;
     if (isPy) {
       const outId = 'py-out-' + Math.random().toString(36).slice(2, 9);
+      const cellIdx = root._pyCells.length;
       out = document.createElement('div');
       out.id = outId;
-      out.className = 'cb-out p-2.5 text-xs font-mono min-h-[30px] text-slate-300 overflow-x-auto';
-      out.innerHTML = '<span class="text-slate-600 italic">[Klik "Jalankan" untuk mengeksekusi kode]</span>';
+      out.className = 'cb-out';
+      if (o.sympyScale) out.style.setProperty('--sympy-scale', String(o.sympyScale));
+      if (o.echoFalse) {
+        if (typeof renderPythonLoading === 'function') {
+          renderPythonLoading(out, 'Memuat Pyodide WASM & SymPy...', true);
+        } else {
+          out.innerHTML =
+            '<div class="cb-skeleton" role="status" aria-live="polite">' +
+              '<div class="cb-skeleton-status"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Memuat Pyodide WASM &amp; SymPy...</span></div>' +
+              '<div class="cb-skeleton-sub">Menyiapkan lingkungan eksekusi Python di browser</div>' +
+            '</div>';
+        }
+        autoRunIndices.push(cellIdx);
+      } else {
+        out.innerHTML = '<span class="cb-empty">[Klik "Jalankan" untuk mengeksekusi kode]</span>';
+      }
       wrap.appendChild(out);
-      head.querySelector('[data-act="run"]').addEventListener('click', () => executePythonCode(source, outId));
+      root._pyCells.push({ code: source, outId, echoFalse: !!o.echoFalse, executed: false, wrap });
+      head.querySelector('[data-act="run"]').addEventListener('click', () => {
+        if (typeof runPythonCell === 'function') runPythonCell(root, cellIdx, true);
+        else executePythonCode(source, outId);
+      });
     }
 
     const foldBtn = head.querySelector('[data-act="fold"]');
@@ -301,7 +330,7 @@ function setupCodeBlocks(root, opts = {}) {
     };
     foldBtn.addEventListener('click', () => setFold(!wrap.classList.contains('is-folded')));
     wrap._setFold = setFold;
-    setFold(o.hide || allFolded);
+    setFold(o.hide || o.echoFalse || allFolded);
 
     head.querySelector('[data-act="copy"]').addEventListener('click', async e => {
       const btn = e.currentTarget, label = btn.querySelector('span');
@@ -310,6 +339,14 @@ function setupCodeBlocks(root, opts = {}) {
       setTimeout(() => { label.textContent = 'Salin'; }, 1400);
     });
   });
+
+  if (autoRunIndices.length && typeof runPythonCell === 'function') {
+    const delay = root.id === 'sw-preview' ? 750 : 150;
+    root._pyAutoTimer = setTimeout(() => {
+      if (!root.isConnected) return;
+      autoRunIndices.forEach(idx => runPythonCell(root, idx, false));
+    }, delay);
+  }
 }
 
 /* sembunyikan / tampilkan SEMUA kode di halaman (dari panel Tampilan) */
@@ -488,23 +525,35 @@ function openArticle(id, anchor) {
 function applyPendingAnchor() {
   if (!_pendingAnchor) return;
   const want = slugify(_pendingAnchor);
+  const cleanText = el => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('.katex-mathml, .heading-anchor').forEach(n => n.remove());
+    return c.textContent.trim();
+  };
   const h = Array.from(document.querySelectorAll('#reader-markdown h1, #reader-markdown h2, #reader-markdown h3, #reader-markdown h4'))
-    .find(x => slugify(x.textContent) === want || x.textContent.trim().toLowerCase() === _pendingAnchor.toLowerCase());
+    .find(x => (x.id && x.id === _pendingAnchor) || (x.id && x.id === want) || slugify(cleanText(x)) === want || cleanText(x).toLowerCase() === _pendingAnchor.toLowerCase());
   _pendingAnchor = null;
-  if (h) setTimeout(() => h.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  if (h) setTimeout(() => h.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
 }
 function syncArticleHash(id) {
   if (_navFromHistory) return;
-  const h = '#/a/' + encodeURIComponent(id);
-  if (location.hash !== h) history.pushState(null, '', h);
+  const base = '#/a/' + encodeURIComponent(id);
+  const cur = location.hash;
+  if (cur === base || cur.startsWith(base + '#')) return;
+  history.pushState(null, '', base);
 }
 function routeFromHash() {
-  const m = location.hash.match(/^#\/a\/([^/?#]+)/);
+  const m = location.hash.match(/^#\/a\/([^/?#]+)(?:#(.+))?$/);
   if (!m) return false;
   const id = decodeURIComponent(m[1]);
   if (!articles.some(a => a.id === id)) return false;
+  _pendingAnchor = m[2] ? decodeURIComponent(m[2]) : null;
   _navFromHistory = true;
-  try { displayArticle(id); switchTab('reader'); } finally { _navFromHistory = false; }
+  try {
+    displayArticle(id);
+    switchTab('reader');
+    applyPendingAnchor();
+  } finally { _navFromHistory = false; }
   return true;
 }
 window.addEventListener('popstate', () => {
@@ -515,7 +564,7 @@ window.addEventListener('popstate', () => {
 /* ==========================================================================
    5. PENGATURAN TAMPILAN  (lebar konten, margin samping, ukuran teks, kode)
    ========================================================================== */
-const VIEW_DEFAULTS = { readMax: 1360, sidePad: 20, fontScale: 1, hideCode: false, glossary: true };
+const VIEW_DEFAULTS = { readMax: 1360, sidePad: 20, fontScale: 1, sympyScale: 1, hideCode: false, glossary: true };
 const VIEW_FULL = 2200;            // geser slider sampai ujung = lebar penuh
 let viewSettings = { ...VIEW_DEFAULTS };
 
@@ -528,18 +577,21 @@ function saveViewSettings() { try { localStorage.setItem('tw-view', JSON.stringi
 function applyViewSettings() {
   const s = viewSettings, root = document.documentElement.style;
   const full = s.readMax >= VIEW_FULL;
+  const sympyScale = isFinite(s.sympyScale) ? s.sympyScale : 1;
   root.setProperty('--read-max', full ? '100000px' : s.readMax + 'px');
   root.setProperty('--side-pad', s.sidePad + 'px');
   root.setProperty('--fs-scale', String(s.fontScale));
+  root.setProperty('--sympy-scale', String(sympyScale));
   document.body.classList.toggle('code-all-hidden', !!s.hideCode);
   document.body.classList.toggle('gloss-off', !s.glossary);
 
   const set = (id, v) => { const el = document.getElementById(id); if (el) { if (el.type === 'checkbox') el.checked = !!v; else el.value = v; } };
   const txt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  set('vs-width', s.readMax); set('vs-pad', s.sidePad); set('vs-font', Math.round(s.fontScale * 100)); set('vs-hidecode', s.hideCode); set('vs-glossary', s.glossary);
+  set('vs-width', s.readMax); set('vs-pad', s.sidePad); set('vs-font', Math.round(s.fontScale * 100)); set('vs-sympy', Math.round(sympyScale * 100)); set('vs-hidecode', s.hideCode); set('vs-glossary', s.glossary);
   txt('vs-width-val', full ? 'Penuh' : s.readMax + ' px');
   txt('vs-pad-val', s.sidePad + ' px');
   txt('vs-font-val', Math.round(s.fontScale * 100) + '%');
+  txt('vs-sympy-val', Math.round(sympyScale * 100) + '%');
 }
 
 function initViewSettings() {
@@ -549,6 +601,7 @@ function initViewSettings() {
   bind('vs-width',  el => viewSettings.readMax = +el.value);
   bind('vs-pad',    el => viewSettings.sidePad = +el.value);
   bind('vs-font',   el => viewSettings.fontScale = +el.value / 100);
+  bind('vs-sympy',  el => viewSettings.sympyScale = +el.value / 100);
   bind('vs-hidecode', el => { viewSettings.hideCode = el.checked; setAllCodeHidden(el.checked); });
   bind('vs-glossary', el => viewSettings.glossary = el.checked);
   const reset = document.getElementById('vs-reset');

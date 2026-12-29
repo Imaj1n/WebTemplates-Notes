@@ -1,0 +1,16 @@
+[
+  {
+    "id": "contoh-catatan",
+    "vaultId": "catatan",
+    "folderPath": "catatan",
+    "title": "Contoh Catatan",
+    "tags": [
+      "contoh",
+      "latex",
+      "python",
+      "sympy"
+    ],
+    "updatedAt": "2026-12-29T00:00:00Z",
+    "content": "# Contoh Catatan\n\nIni adalah catatan contoh bawaan dari template **WebTemplates-Notes**. Anda dapat menghapus atau mengganti file ini dengan catatan Anda sendiri di folder `docs/`.\n\n## 1. Rumus Matematika (LaTeX)\n\nPersamaan inline seperti $E = mc^2$ dan persamaan blok dirender langsung dengan **KaTeX**:\n\n$$i\\hbar \\frac{\\partial}{\\partial t}\\psi(x, t) = -\\frac{\\hbar^2}{2m}\\frac{\\partial^2}{\\partial x^2}\\psi(x, t) + V(x)\\psi(x, t)$$\n\n## 2. Gambar dari `docs/assets/`\n\nSimpan gambar di `docs/assets/` (boleh pakai sub-folder per topik), lalu panggil dengan path relatif:\n\n![Contoh Diagram Lokal](docs/assets/contoh-diagram.svg)\n\n## 3. Python `echo=False` & Modul Bersama (`py/tw_demo.py`)\n\nBlok berikut menyembunyikan kode sumbernya dan langsung menampilkan output plot menggunakan modul bersama `tw_demo` dari folder `py/`:\n\n```python echo=False\nimport numpy as np\nimport matplotlib.pyplot as plt\nimport tw_demo\n\nlevels = np.arange(1, 5)\nenergies = [tw_demo.energi_sumur(int(n), L=1.0) for n in levels]\n\nplt.figure(figsize=(6.2, 3.0))\nplt.bar(levels, energies, color=\"#B8321F\", alpha=0.85, width=0.55)\nplt.xticks(levels, [f\"n={n}\" for n in levels])\nplt.ylabel(\"Energi (satuan relatif)\")\nplt.title(\"Tingkat Energi Sumur Potensial 1D (tw_demo)\")\nplt.grid(True, axis=\"y\", alpha=0.25)\nplt.show()\n```\n\n## 4. Output SymPy (LaTeX)\n\nEkspresi SymPy terakhir pada blok Python otomatis dirender sebagai rumus LaTeX:\n\n```python sympyScale=0.95\nimport tw_demo\n\ntw_demo.integral_polinom(2)\n```\n"
+  }
+]
