@@ -52,4 +52,4 @@ Buka `http://localhost:8000/` di browser.
 
 ### 5. Link Online Editor
 
-[link edito](https://imaj1n.github.io/WebTemplates-Notes/editor/index.html)
+[link editor online](https://imaj1n.github.io/WebTemplates-Notes/editor/index.html)
