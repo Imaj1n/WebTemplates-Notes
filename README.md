@@ -1,6 +1,6 @@
 # WebTemplates-Notes
 
-Template web catatan statis **read-only** untuk **GitHub Pages** tanpa database (tanpa Supabase) dan tanpa backend. Mendukung Markdown, LaTeX (KaTeX), grafik interaktif, diagram alir, glosarium, gambar lokal (`docs/assets/`), modul Python bersama (`py/`), serta eksekusi **Python / NumPy / Matplotlib / SymPy** langsung di browser via Pyodide WASM.
+Template web catatan statis **read-only** untuk **GitHub Pages** tanpa database dan tanpa backend. Mendukung Markdown, LaTeX (KaTeX), grafik interaktif, diagram alir, glosarium, gambar lokal (`docs/assets/`), modul Python bersama (`py/`), serta eksekusi **Python / NumPy / Matplotlib / SymPy** langsung di browser via Pyodide WASM.
 
 ---
 
