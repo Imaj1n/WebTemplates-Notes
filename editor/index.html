@@ -608,6 +608,64 @@ details.callout[open] .callout-chev{ transform:rotate(180deg); }
 }
 .paste-form-row select:focus, .paste-form-row input:focus{ border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
 .paste-form-row input.mono{ font-family:var(--font-mono); font-size:12px; }
+
+/* ===== GitHub Contents API Integration ===== */
+.gh-dot{
+  width:7px; height:7px; border-radius:50%; background:#9CA3AF; display:inline-block; flex-shrink:0;
+}
+.gh-dot.connected{ background:#16A34A; box-shadow:0 0 0 2px rgba(22,163,74,.2); }
+.gh-status-bar{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:8px 11px; border-radius:7px; border:1px solid var(--border);
+  background:var(--bg-canvas); margin-bottom:12px; font-size:12px;
+}
+.gh-status-bar.ok{ background:#ECFDF3; border-color:#A7F3D0; color:#166534; }
+.gh-status-left{ display:flex; align-items:center; gap:7px; font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gh-pat-wrap{ display:flex; gap:6px; align-items:center; }
+.gh-pat-wrap input{ flex:1; min-width:0; }
+.gh-pat-btn{
+  height:34px; padding:0 10px; border:1px solid var(--border-strong); border-radius:6px;
+  background:#fff; color:var(--ink-secondary); font-size:11.5px; font-weight:600;
+  display:inline-flex; align-items:center; gap:5px; white-space:nowrap; flex-shrink:0;
+}
+.gh-pat-btn:hover{ border-color:var(--accent-border); background:var(--accent-soft); color:var(--accent-hover); }
+.gh-pat-btn.danger:hover{ border-color:#FECACA; background:var(--danger-bg); color:var(--danger); }
+.gh-warn{
+  display:flex; align-items:center; gap:7px; padding:7px 10px; border-radius:6px;
+  background:#FEF6DC; border:1px solid #F3D97C; color:#92400E; font-size:11.5px; margin:8px 0 12px;
+}
+.gh-actions-grid{
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; margin-bottom:10px;
+}
+@media (max-width:520px){ .gh-actions-grid{ grid-template-columns:1fr; } }
+.gh-act-btn{
+  height:34px; padding:0 11px; border:1px solid var(--border-strong); border-radius:6px;
+  background:#fff; color:var(--ink); font-size:12px; font-weight:600;
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+}
+.gh-act-btn:hover{ border-color:var(--accent-border); background:var(--accent-soft); color:var(--accent-hover); }
+.gh-act-btn.primary{ background:var(--primary); border-color:var(--primary); color:#fff; }
+.gh-act-btn.primary:hover{ background:var(--primary-hover); }
+.gh-act-btn.danger{ color:var(--danger); border-color:#FECACA; background:#FEF2F2; }
+.gh-act-btn.danger:hover{ background:#FEE2E2; }
+.gh-act-btn:disabled{ opacity:.5; cursor:not-allowed; }
+.gh-active-meta{
+  font-family:var(--font-mono); font-size:11px; color:var(--ink-secondary);
+  padding:6px 9px; border-radius:6px; background:var(--bg-subtle); border:1px solid var(--border);
+  margin-bottom:10px; word-break:break-all;
+}
+.gh-file-list{
+  max-height:220px; overflow-y:auto; border:1px solid var(--border); border-radius:7px;
+  background:#fff; padding:4px; display:flex; flex-direction:column; gap:2px;
+}
+.gh-file-row{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:6px 9px; border-radius:5px; border:0; background:transparent; text-align:left;
+  font-family:var(--font-mono); font-size:11.5px; color:var(--ink); width:100%;
+}
+.gh-file-row:hover{ background:var(--accent-soft); color:var(--accent-hover); }
+.gh-file-empty{ padding:14px 10px; font-size:12px; color:var(--ink-muted); text-align:center; }
+.gh-divider{ border-top:1px solid var(--border); margin:12px 0; }
 .special-item{
   display:flex; align-items:center; gap:7px; padding:5px 7px; border-radius:6px;
   cursor:pointer; border:1px solid transparent; transition:background 0.12s ease;
@@ -1197,6 +1255,11 @@ body.gloss-off .term-ref.missing{ background:none; }
           <button type="button" id="btn-tutorial" class="tool-btn outline" onclick="openTutorialNote()" title="Buka panduan & contoh interaktif fitur Science Wiki">
             <i class="fa-regular fa-circle-question"></i><span class="hide-sm">Panduan</span>
           </button>
+          <button type="button" id="btn-github" class="tool-btn outline" onclick="openGitHubModal()" title="Koneksi GitHub Contents API (Fine-Grained PAT)">
+            <span id="gh-status-dot" class="gh-dot"></span>
+            <i class="fa-brands fa-github"></i><span class="hide-sm">GitHub</span>
+          </button>
+          <input id="gh-upload-img-input" type="file" accept="image/*" class="hidden" onchange="handleGhImageUploadInput(event)">
           <button type="button" id="btn-reset" class="tool-btn outline danger-ghost" onclick="openResetModal()" title="Reset catatan aktif atau seluruh penyimpanan lokal">
             <i class="fa-solid fa-rotate-left"></i><span class="hide-sm">Reset</span>
           </button>
@@ -4692,7 +4755,9 @@ for n in range(4):
       tags: Array.isArray(raw.tags) ? raw.tags.map(t => String(t).trim()).filter(Boolean) : parseTagsString(raw.tags || ''),
       updatedAt: raw.updatedAt || new Date().toISOString(),
       content: typeof raw.content === 'string' ? raw.content : '',
-      isSample: !!raw.isSample
+      isSample: !!raw.isSample,
+      ghPath: raw.ghPath ? String(raw.ghPath) : '',
+      ghSha: raw.ghSha ? String(raw.ghSha) : ''
     };
   }
 
@@ -6737,6 +6802,462 @@ for n in range(4):
     showToast(`Diekspor sebagai ${filename}`, 'ok');
   }
 
+  /* ===== GitHub Contents API Integration (Fine-Grained PAT, Browser-Only) ===== */
+  const GH_STORAGE_KEY = 'science_wiki_github_v1';
+  let ghRemoteFiles = [];
+
+  function parseGhRepo(raw) {
+    const clean = String(raw || '').trim()
+      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/^\/+|\/+$/g, '');
+    const parts = clean.split('/').filter(Boolean);
+    if (parts.length !== 2) return null;
+    return { owner: parts[0], repo: parts[1], full: `${parts[0]}/${parts[1]}` };
+  }
+
+  function loadGhConfig() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(GH_STORAGE_KEY) || '{}');
+      return {
+        repo: String(parsed.repo || '').trim(),
+        branch: String(parsed.branch || 'main').trim() || 'main',
+        token: String(parsed.token || '')
+      };
+    } catch (_) {
+      return { repo: '', branch: 'main', token: '' };
+    }
+  }
+
+  function saveGhConfig(cfg) {
+    try {
+      localStorage.setItem(GH_STORAGE_KEY, JSON.stringify({
+        repo: String(cfg.repo || '').trim(),
+        branch: String(cfg.branch || 'main').trim() || 'main',
+        token: String(cfg.token || '')
+      }));
+    } catch (err) {
+      showToast('Gagal menyimpan konfigurasi GitHub di localStorage.', 'err');
+    }
+    updateGhStatusUI();
+  }
+
+  function clearGhToken() {
+    const cfg = loadGhConfig();
+    cfg.token = '';
+    saveGhConfig(cfg);
+    ghRemoteFiles = [];
+    const patInp = document.getElementById('gh-pat-input');
+    if (patInp) patInp.value = '';
+    refreshGhModalStatus();
+    showToast('Token GitHub dihapus dari browser.', 'info');
+  }
+
+  function isGhConnected() {
+    const cfg = loadGhConfig();
+    return !!(parseGhRepo(cfg.repo) && cfg.token && cfg.token.trim());
+  }
+
+  function updateGhStatusUI() {
+    const cfg = loadGhConfig();
+    const parsed = parseGhRepo(cfg.repo);
+    const connected = !!(parsed && cfg.token && cfg.token.trim());
+    const dot = document.getElementById('gh-status-dot');
+    const btn = document.getElementById('btn-github');
+    if (dot) dot.classList.toggle('connected', connected);
+    if (btn) btn.title = connected ? `Terhubung: ${parsed.full} (${cfg.branch})` : 'Belum terhubung ke GitHub';
+  }
+
+  function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(String(str || ''));
+    let bin = '';
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(bin);
+  }
+
+  function base64ToUtf8(b64) {
+    const clean = String(b64 || '').replace(/\s+/g, '');
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+
+  function encodeGhPath(path) {
+    return String(path || '').replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+  }
+
+  async function ghRequest(method, apiPath, bodyObj) {
+    const cfg = loadGhConfig();
+    const parsed = parseGhRepo(cfg.repo);
+    if (!parsed) throw new Error('Format repo tidak valid. Gunakan format owner/repo.');
+    if (!cfg.token || !cfg.token.trim()) throw new Error('Token GitHub belum diisi.');
+
+    const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}${apiPath}`;
+    const headers = {
+      'Authorization': `Bearer ${cfg.token.trim()}`,
+      'Accept': 'application/vnd.github+json'
+    };
+    const opts = { method, headers };
+    if (bodyObj !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(bodyObj);
+    }
+
+    const res = await fetch(url, opts);
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+
+    if (!res.ok) {
+      if (res.status === 401) throw new Error('401: Token GitHub tidak valid atau kedaluwarsa.');
+      if (res.status === 403) throw new Error('403: Akses ditolak. Pastikan Fine-Grained PAT memiliki izin Contents: Read & Write.');
+      if (res.status === 404) throw new Error('404: Repo, branch, atau file tidak ditemukan di GitHub.');
+      if (res.status === 409) throw new Error('409: Konflik versi di GitHub — klik "Muat dari GitHub" terlebih dahulu lalu simpan ulang.');
+      const msg = data && data.message ? String(data.message) : `HTTP ${res.status}`;
+      const safeMsg = cfg.token ? msg.split(cfg.token).join('***') : msg;
+      throw new Error(`GitHub API error (${res.status}): ${safeMsg}`);
+    }
+    return data;
+  }
+
+  async function ghFetchTreeFiles() {
+    const cfg = loadGhConfig();
+    const data = await ghRequest('GET', `/git/trees/${encodeURIComponent(cfg.branch)}?recursive=1`);
+    const tree = Array.isArray(data && data.tree) ? data.tree : [];
+    ghRemoteFiles = tree
+      .filter(it => it && it.type === 'blob' && /^docs\/.+\.md$/i.test(String(it.path || '')))
+      .map(it => ({ path: it.path, sha: it.sha || '' }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    return ghRemoteFiles;
+  }
+
+  async function ghOpenFile(path) {
+    const cfg = loadGhConfig();
+    const data = await ghRequest('GET', `/contents/${encodeGhPath(path)}?ref=${encodeURIComponent(cfg.branch)}`);
+    if (!data || typeof data.content !== 'string') throw new Error('Isi file tidak tersedia dari API GitHub.');
+    const rawMd = base64ToUtf8(data.content);
+    const parsed = parseYamlFrontmatter(rawMd);
+    const meta = parsed.meta || {};
+    const body = parsed.body || '';
+
+    const rel = String(path).replace(/^docs\//i, '');
+    const parts = rel.split('/');
+    const fileStem = (parts.pop() || 'catatan.md').replace(/\.md$/i, '');
+    const defaultFolder = parts.join('/');
+
+    let existing = state.files.find(f => f.ghPath === path);
+    const nextMeta = {
+      id: sanitizeSlug(meta.id || fileStem),
+      vaultId: String(meta.vaultId || (defaultFolder ? defaultFolder.split('/')[0] : 'catatan')).trim(),
+      folderPath: normFolder(meta.folderPath || defaultFolder),
+      title: String(meta.title || extractFirstHeading(body) || fileStem).trim(),
+      tags: Array.isArray(meta.tags) ? meta.tags : parseTagsString(meta.tags || ''),
+      updatedAt: meta.updatedAt || new Date().toISOString(),
+      content: body.replace(/^\n+/, ''),
+      ghPath: path,
+      ghSha: data.sha || ''
+    };
+
+    if (existing) {
+      Object.assign(existing, nextMeta);
+    } else {
+      existing = normalizeNote(nextMeta);
+      state.files.unshift(existing);
+    }
+    if (existing.folderPath) ensureFolderRegistered(existing.folderPath);
+    state.activeUid = existing.uid;
+    persistState();
+    populateMetaInputs(existing);
+    renderFileList();
+    mountCurrentMode(existing.content);
+    renderToc();
+    showToast(`Dimuat dari GitHub: ${path}`, 'ok');
+    return existing;
+  }
+
+  async function ghSaveActiveNote(commitMsg) {
+    flushSave();
+    const note = getActiveNote();
+    if (!note) throw new Error('Tidak ada catatan aktif.');
+    const cfg = loadGhConfig();
+    const targetPath = note.ghPath || computeTargetPath(note);
+    const contentMd = buildExportMarkdown(note);
+    const msg = (commitMsg && commitMsg.trim()) ? commitMsg.trim() : `Update ${targetPath}`;
+
+    const payload = {
+      message: msg,
+      content: utf8ToBase64(contentMd),
+      branch: cfg.branch
+    };
+    if (note.ghSha) payload.sha = note.ghSha;
+
+    const res = await ghRequest('PUT', `/contents/${encodeGhPath(targetPath)}`, payload);
+    const newSha = res && res.content && res.content.sha ? res.content.sha : '';
+    note.ghPath = targetPath;
+    if (newSha) note.ghSha = newSha;
+    note.updatedAt = new Date().toISOString();
+    persistState();
+    showToast(`Tersimpan ke GitHub: ${targetPath}`, 'ok');
+    return res;
+  }
+
+  async function ghDeleteActiveNote(commitMsg) {
+    const note = getActiveNote();
+    if (!note) throw new Error('Tidak ada catatan aktif.');
+    if (!note.ghPath || !note.ghSha) {
+      throw new Error('Catatan ini belum terhubung ke file GitHub (klik "Muat dari GitHub" atau simpan dulu).');
+    }
+    const cfg = loadGhConfig();
+    const targetPath = note.ghPath;
+    const msg = (commitMsg && commitMsg.trim()) ? commitMsg.trim() : `Hapus ${targetPath}`;
+
+    const res = await ghRequest('DELETE', `/contents/${encodeGhPath(targetPath)}`, {
+      message: msg,
+      sha: note.ghSha,
+      branch: cfg.branch
+    });
+    note.ghPath = '';
+    note.ghSha = '';
+    persistState();
+    ghRemoteFiles = ghRemoteFiles.filter(f => f.path !== targetPath);
+    showToast(`Dihapus dari GitHub: ${targetPath} (salinan lokal tetap ada)`, 'info');
+    return res;
+  }
+
+  async function ghUploadAssetImage(relPath, base64Data, commitMsg) {
+    const cfg = loadGhConfig();
+    const cleanRel = normRelPath(relPath);
+    if (!cleanRel || cleanRel.split('/').some(s => !s || s === '.' || s === '..')) {
+      throw new Error('Nama file gambar tidak valid.');
+    }
+    const targetPath = `docs/assets/${cleanRel}`;
+    let existingSha = '';
+    try {
+      const check = await ghRequest('GET', `/contents/${encodeGhPath(targetPath)}?ref=${encodeURIComponent(cfg.branch)}`);
+      if (check && check.sha) existingSha = check.sha;
+    } catch (_) {}
+
+    const payload = {
+      message: (commitMsg && commitMsg.trim()) ? commitMsg.trim() : `Upload ${targetPath}`,
+      content: String(base64Data || '').replace(/\s+/g, ''),
+      branch: cfg.branch
+    };
+    if (existingSha) payload.sha = existingSha;
+
+    const res = await ghRequest('PUT', `/contents/${encodeGhPath(targetPath)}`, payload);
+    const baseName = cleanRel.split('/').pop() || cleanRel;
+    const alt = baseName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+    insertTextAtCursor(`\n![${alt}](${targetPath})\n`);
+    showToast(`Gambar diunggah ke ${targetPath}`, 'ok');
+    return res;
+  }
+
+  function handleGhImageUploadInput(ev) {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const stem = sanitizeSlug(file.name.replace(/\.[^.]+$/, '') || 'gambar');
+      const suggested = `${stem}.${ext || 'png'}`;
+      const chosen = window.prompt('Simpan ke docs/assets/... (boleh pakai subfolder, contoh: kuantum/plot.png):', suggested);
+      if (chosen === null) return;
+      try {
+        await ghUploadAssetImage(chosen, b64);
+      } catch (err) {
+        showToast(err.message, 'err');
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function refreshGhModalStatus() {
+    const bar = document.getElementById('gh-modal-status-bar');
+    const txt = document.getElementById('gh-modal-status-text');
+    const cfg = loadGhConfig();
+    const parsed = parseGhRepo(cfg.repo);
+    const ok = !!(parsed && cfg.token && cfg.token.trim());
+    if (bar) bar.classList.toggle('ok', ok);
+    if (txt) txt.textContent = ok ? `Terhubung: ${parsed.full} (${cfg.branch})` : 'Belum terhubung';
+    const note = getActiveNote();
+    const metaEl = document.getElementById('gh-active-note-meta');
+    if (metaEl && note) {
+      metaEl.textContent = note.ghPath
+        ? `File aktif: ${note.ghPath} (SHA: ${(note.ghSha || '').slice(0, 7) || '-'})`
+        : `File aktif belum tersinkron · target baru: ${computeTargetPath(note)}`;
+    }
+    const delBtn = document.getElementById('gh-btn-delete');
+    if (delBtn) delBtn.disabled = !ok || !(note && note.ghPath && note.ghSha);
+    ['gh-btn-load', 'gh-btn-save', 'gh-btn-upload-img'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !ok;
+    });
+  }
+
+  function renderGhRemoteFileList(container) {
+    if (!container) return;
+    if (!ghRemoteFiles.length) {
+      container.innerHTML = '<div class="gh-file-empty">Klik "Muat dari GitHub" untuk melihat daftar file <code>docs/**/*.md</code>.</div>';
+      return;
+    }
+    container.innerHTML = '';
+    ghRemoteFiles.forEach(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gh-file-row';
+      btn.innerHTML = `<span><i class="fa-regular fa-file-lines" style="margin-right:6px;opacity:.65"></i>${escapeHtml(item.path)}</span><span style="color:var(--ink-muted);font-size:10px">${escapeHtml((item.sha || '').slice(0, 7))}</span>`;
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await ghOpenFile(item.path);
+          refreshGhModalStatus();
+          closeModal();
+        } catch (err) {
+          showToast(err.message, 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      container.appendChild(btn);
+    });
+  }
+
+  function openGitHubModal() {
+    const cfg = loadGhConfig();
+    openModal({
+      title: 'Koneksi GitHub (Contents API)',
+      desc: 'Baca, simpan, hapus catatan, dan unggah gambar langsung ke repo GitHub tanpa backend.',
+      bodyHtml:
+        `<div id="gh-modal-status-bar" class="gh-status-bar">` +
+          `<div class="gh-status-left"><span id="gh-modal-status-dot" class="gh-dot"></span><span id="gh-modal-status-text">Belum terhubung</span></div>` +
+          `<button type="button" id="gh-btn-save-cfg" class="gh-pat-btn"><i class="fa-solid fa-check"></i>Simpan Koneksi</button>` +
+        `</div>` +
+        `<div class="paste-form-row"><label for="gh-repo-input">Repo (owner/repo)</label>` +
+          `<input id="gh-repo-input" type="text" class="mono" value="${escapeHtml(cfg.repo)}" placeholder="Imaj1n/MyNotes-Science-Wiki"></div>` +
+        `<div class="paste-form-row"><label for="gh-branch-input">Branch</label>` +
+          `<input id="gh-branch-input" type="text" class="mono" value="${escapeHtml(cfg.branch)}" placeholder="main"></div>` +
+        `<div class="paste-form-row"><label for="gh-pat-input">Fine-Grained PAT</label>` +
+          `<div class="gh-pat-wrap">` +
+            `<input id="gh-pat-input" type="password" class="mono" value="${escapeHtml(cfg.token)}" placeholder="github_pat_..." autocomplete="off">` +
+            `<button type="button" id="gh-pat-toggle" class="gh-pat-btn" title="Lihat / sembunyikan token"><i class="fa-regular fa-eye"></i></button>` +
+            `<button type="button" id="gh-pat-clear" class="gh-pat-btn danger" title="Hapus token dari browser">Hapus Token</button>` +
+          `</div></div>` +
+        `<div class="gh-warn"><i class="fa-solid fa-triangle-exclamation"></i><span>Token hanya disimpan di <code>localStorage</code> browser ini. <strong>Jangan simpan token di komputer umum.</strong></span></div>` +
+        `<div class="gh-divider"></div>` +
+        `<div id="gh-active-note-meta" class="gh-active-meta"></div>` +
+        `<div class="gh-actions-grid">` +
+          `<button type="button" id="gh-btn-load" class="gh-act-btn"><i class="fa-solid fa-cloud-arrow-down"></i>Muat dari GitHub</button>` +
+          `<button type="button" id="gh-btn-save" class="gh-act-btn primary"><i class="fa-solid fa-cloud-arrow-up"></i>Simpan ke GitHub</button>` +
+          `<button type="button" id="gh-btn-upload-img" class="gh-act-btn"><i class="fa-regular fa-image"></i>Upload Gambar → assets</button>` +
+          `<button type="button" id="gh-btn-delete" class="gh-act-btn danger"><i class="fa-regular fa-trash-can"></i>Hapus dari GitHub</button>` +
+        `</div>` +
+        `<div id="gh-remote-list" class="gh-file-list"></div>`,
+      actions: [
+        { label: 'Tutup', onClick: closeModal }
+      ]
+    });
+    const card = document.querySelector('#modal-root .modal-card');
+    if (card) card.classList.add('modal-wide');
+
+    const saveCfgFromInputs = () => {
+      const repoVal = document.getElementById('gh-repo-input').value.trim();
+      const branchVal = document.getElementById('gh-branch-input').value.trim() || 'main';
+      const tokenVal = document.getElementById('gh-pat-input').value.trim();
+      if (repoVal && !parseGhRepo(repoVal)) {
+        showToast('Format repo harus owner/repo (contoh: Imaj1n/MyNotes).', 'err');
+        return false;
+      }
+      saveGhConfig({ repo: repoVal, branch: branchVal, token: tokenVal });
+      refreshGhModalStatus();
+      const dot = document.getElementById('gh-modal-status-dot');
+      if (dot) dot.classList.toggle('connected', isGhConnected());
+      return true;
+    };
+
+    refreshGhModalStatus();
+    const mdot = document.getElementById('gh-modal-status-dot');
+    if (mdot) mdot.classList.toggle('connected', isGhConnected());
+    const listEl = document.getElementById('gh-remote-list');
+    renderGhRemoteFileList(listEl);
+
+    document.getElementById('gh-btn-save-cfg').addEventListener('click', () => {
+      if (saveCfgFromInputs()) showToast('Koneksi GitHub disimpan di localStorage.', 'ok');
+    });
+    document.getElementById('gh-pat-toggle').addEventListener('click', e => {
+      const inp = document.getElementById('gh-pat-input');
+      const isPwd = inp.type === 'password';
+      inp.type = isPwd ? 'text' : 'password';
+      e.currentTarget.innerHTML = `<i class="fa-regular ${isPwd ? 'fa-eye-slash' : 'fa-eye'}"></i>`;
+    });
+    document.getElementById('gh-pat-clear').addEventListener('click', () => {
+      clearGhToken();
+      if (mdot) mdot.classList.remove('connected');
+      renderGhRemoteFileList(listEl);
+    });
+    document.getElementById('gh-btn-load').addEventListener('click', async e => {
+      if (!saveCfgFromInputs()) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      listEl.innerHTML = '<div class="gh-file-empty">Memuat daftar file dari GitHub...</div>';
+      try {
+        await ghFetchTreeFiles();
+        renderGhRemoteFileList(listEl);
+        showToast(`Ditemukan ${ghRemoteFiles.length} file Markdown di GitHub.`, 'ok');
+      } catch (err) {
+        listEl.innerHTML = `<div class="gh-file-empty" style="color:var(--danger)">${escapeHtml(err.message)}</div>`;
+        showToast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('gh-btn-save').addEventListener('click', async e => {
+      if (!saveCfgFromInputs()) return;
+      const note = getActiveNote();
+      if (!note) return;
+      const defaultMsg = `Update ${note.ghPath || computeTargetPath(note)}`;
+      const msg = window.prompt('Pesan commit GitHub:', defaultMsg);
+      if (msg === null) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await ghSaveActiveNote(msg);
+        refreshGhModalStatus();
+      } catch (err) {
+        showToast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('gh-btn-upload-img').addEventListener('click', () => {
+      if (!saveCfgFromInputs()) return;
+      const inp = document.getElementById('gh-upload-img-input');
+      if (inp) { inp.value = ''; inp.click(); }
+    });
+    document.getElementById('gh-btn-delete').addEventListener('click', async e => {
+      if (!saveCfgFromInputs()) return;
+      const note = getActiveNote();
+      if (!note || !note.ghPath) return;
+      const ok = window.confirm(`Hapus file "${note.ghPath}" dari repo GitHub?\n(Salinan lokal di editor tetap aman.)`);
+      if (!ok) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await ghDeleteActiveNote(`Hapus ${note.ghPath}`);
+        renderGhRemoteFileList(listEl);
+        refreshGhModalStatus();
+      } catch (err) {
+        showToast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
   /* ===== Toast & Shortcuts ===== */
   function showToast(message, type) {
     const host = document.getElementById('toast-host');
@@ -6764,11 +7285,14 @@ for n in range(4):
     setSwSyncScroll, toggleSwPreviewOnly, insertSwSnippet,
     openTutorialNote, openPyModuleModal, triggerAssetUpload, handleAssetUploadInput, openAssetPreviewModal,
     openSpecialSubfolderModal, openPasteImageModal,
+    openGitHubModal, handleGhImageUploadInput,
     __SWEditorDebug: {
       getState: () => state,
       getStorageKey: () => STORAGE_KEY,
       parseYamlFrontmatter, buildExportMarkdown, buildStandaloneHtml, importMarkdownFiles,
       syncEditorPyModules, resolveLocalAssetsInDom, restoreAssetPathsInMarkdown,
+      utf8ToBase64, base64ToUtf8, loadGhConfig, saveGhConfig, clearGhToken,
+      ghFetchTreeFiles, ghOpenFile, ghSaveActiveNote, ghDeleteActiveNote, ghUploadAssetImage,
       edSyncToPreview, pvSyncToEditor,
       getEdSync: () => EdSync
     }
@@ -6788,6 +7312,7 @@ for n in range(4):
     setupDragAndDrop();
     mountCurrentMode(active ? active.content : '');
     renderToc();
+    updateGhStatusUI();
     setSaveStatus('saved');
   }
 
