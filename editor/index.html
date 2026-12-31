@@ -1879,14 +1879,14 @@ function markdown(src) {
 }
 
 /* ---------- lapisan di belakang textarea ---------- */
-const MAX_CHARS = 300000, SYNC_CHARS = 60000;
+const MAX_CHARS = 300000, SYNC_CHARS = 15000, HL_DEBOUNCE_MS = 90;
 function attach(ta, cb) {
   if (!ta || ta._hl) return ta && ta._hl;
   const wrap = ta.parentElement, pre = document.createElement('pre'), code = document.createElement('code');
   pre.className = 'hl-layer'; pre.setAttribute('aria-hidden', 'true'); pre.appendChild(code); wrap.insertBefore(pre, ta);
   const cs0 = getComputedStyle(ta);
   let on = true; try { on = localStorage.getItem('tw-highlight') !== '0'; } catch (_) {}
-  let raf = 0, bg = cs0.backgroundColor, fg = cs0.color;
+  let raf = 0, debTimer = 0, bg = cs0.backgroundColor, fg = cs0.color;
 
   const styleSync = () => {
     const cs = getComputedStyle(ta);
@@ -1899,23 +1899,35 @@ function attach(ta, cb) {
   const scrollSync = () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; };
   const setStale = s => { ta.classList.toggle('hl-stale', s); pre.classList.toggle('hl-hidden', s); };
   const render = () => {
-    raf = 0; if (!on) return;
+    raf = 0; debTimer = 0; if (!on) return;
     const v = ta.value;
     if (v.length > MAX_CHARS) { code.textContent = ''; setStale(true); return; }     // dokumen sangat besar: tampil polos
     const t0 = performance.now();
     code.innerHTML = markdown(v) + '\u200b';                                          // \u200b agar baris kosong terakhir ikut terhitung
     api.lastMs = performance.now() - t0;
-    styleSync(); scrollSync(); setStale(false);
+    scrollSync(); setStale(false);
   };
   const refresh = (now) => {
     if (!on) return;
-    if (now || ta.value.length < SYNC_CHARS) { if (raf) cancelAnimationFrame(raf); render(); }
-    else { setStale(true); if (!raf) raf = requestAnimationFrame(render); }         // dokumen besar: tunda satu frame, teks asli tampil dulu
+    if (debTimer) { clearTimeout(debTimer); debTimer = 0; }
+    if (now) {
+      if (raf) cancelAnimationFrame(raf);
+      styleSync();
+      render();
+      return;
+    }
+    // Saat mengetik: tampilkan teks asli sementara & debounce highlight agar ketikan tidak delay
+    if (ta.value.length >= SYNC_CHARS) {
+      setStale(true);
+      debTimer = setTimeout(() => { if (!raf) raf = requestAnimationFrame(render); }, HL_DEBOUNCE_MS);
+    } else {
+      debTimer = setTimeout(() => { if (!raf) raf = requestAnimationFrame(render); }, 45);
+    }
   };
   const set = v => {
     on = !!v; try { localStorage.setItem('tw-highlight', on ? '1' : '0'); } catch (_) {}
     ta.classList.toggle('hl-on', on); pre.classList.toggle('hl-off', !on); if (cb) cb.checked = on;
-    if (on) { bg = bg; render(); } else setStale(false);
+    if (on) { styleSync(); render(); } else { if (debTimer) { clearTimeout(debTimer); debTimer = 0; } setStale(false); }
   };
 
   ta.style.setProperty('--hl-fg', fg); ta.style.caretColor = fg;
@@ -4815,10 +4827,11 @@ for n in range(4):
     }
   }
 
+  let _lastSaveStatus = '';
   function scheduleSave() {
-    setSaveStatus('saving');
+    if (_lastSaveStatus !== 'saving') { setSaveStatus('saving'); _lastSaveStatus = 'saving'; }
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(persistState, 240);
+    saveTimer = setTimeout(() => { _lastSaveStatus = 'saved'; persistState(); }, 1000);
   }
 
   function flushSave() {
@@ -5150,7 +5163,10 @@ for n in range(4):
     }
   }
 
+  let _lastSwStatus = '';
   function setSwStatus(stateStr) {
+    if (_lastSwStatus === stateStr) return;
+    _lastSwStatus = stateStr;
     const el = document.getElementById('sw-render-status');
     if (!el) return;
     el.classList.toggle('sw-status-dirty', stateStr === 'dirty');
@@ -5227,7 +5243,7 @@ for n in range(4):
     setSwStatus('dirty');
     if (state.autoRender) {
       clearTimeout(swRenderTimer);
-      swRenderTimer = setTimeout(renderSwPreview, 450);
+      swRenderTimer = setTimeout(renderSwPreview, 800);
     }
   }
 
@@ -5304,7 +5320,7 @@ for n in range(4):
       vditorAssetTimer = setTimeout(() => {
         const root = document.getElementById('vditor');
         if (root) resolveLocalAssetsInDom(root);
-      }, 60);
+      }, 250);
     };
 
     vditor = new window.Vditor('vditor', {
@@ -5336,19 +5352,28 @@ for n in range(4):
       input(val) {
         userEditedSinceMount = true;
         const note = getActiveNote(); if (!note) return;
-        note.content = restoreAssetPathsInMarkdown(val);
+        note.content = val.includes('data:') ? restoreAssetPathsInMarkdown(val) : val;
         note.updatedAt = new Date().toISOString();
         scheduleSave();
-        scheduleVditorAssetResolve();
         clearTimeout(tocTimer);
-        tocTimer = setTimeout(renderToc, 300);
+        tocTimer = setTimeout(renderToc, 650);
       },
       blur() { flushSave(); },
       after() {
         vditorReady = true;
         scheduleVditorAssetResolve();
         if (window.MutationObserver) {
-          vditorAssetObserver = new MutationObserver(() => scheduleVditorAssetResolve());
+          vditorAssetObserver = new MutationObserver(muts => {
+            // Hanya resolve ulang bila ada node IMG baru atau atribut src berubah (bukan saat mengetik teks biasa)
+            const needsResolve = muts.some(m => {
+              if (m.type === 'attributes') return m.target && m.target.tagName === 'IMG';
+              for (const n of m.addedNodes) {
+                if (n.nodeType === 1 && (n.tagName === 'IMG' || (n.querySelector && n.querySelector('img')))) return true;
+              }
+              return false;
+            });
+            if (needsResolve) scheduleVditorAssetResolve();
+          });
           vditorAssetObserver.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
         }
         scheduleInitialPluginRefresh();
@@ -5807,6 +5832,7 @@ for n in range(4):
 
   function restoreAssetPathsInMarkdown(md) {
     let out = String(md || '');
+    if (!out.includes('data:')) return out;
     (state.assets || []).forEach(a => {
       if (!a || !a.path || !a.dataUrl) return;
       if (out.includes(a.dataUrl)) {
