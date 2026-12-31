@@ -666,6 +666,32 @@ details.callout[open] .callout-chev{ transform:rotate(180deg); }
 .gh-file-row:hover{ background:var(--accent-soft); color:var(--accent-hover); }
 .gh-file-empty{ padding:14px 10px; font-size:12px; color:var(--ink-muted); text-align:center; }
 .gh-divider{ border-top:1px solid var(--border); margin:12px 0; }
+.gh-vault-box{
+  border:1px solid var(--border); border-radius:8px; padding:10px 11px; background:var(--bg-canvas);
+  display:flex; flex-direction:column; gap:8px;
+}
+.gh-vault-head{
+  display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;
+  font-size:12px; font-weight:700; color:var(--ink);
+}
+.gh-vault-chips{ display:flex; flex-wrap:wrap; gap:5px; }
+.gh-vault-chip{
+  height:26px; padding:0 9px; border-radius:999px; border:1px solid var(--border-strong);
+  background:#fff; color:var(--ink-secondary); font-family:var(--font-mono); font-size:11px; font-weight:500;
+}
+.gh-vault-chip.active{ background:var(--accent-soft); border-color:var(--accent); color:var(--accent-hover); font-weight:700; }
+.gh-vault-grid{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 8px; }
+.gh-vault-grid .span-2{ grid-column:span 2; }
+@media (max-width:520px){ .gh-vault-grid{ grid-template-columns:1fr; } .gh-vault-grid .span-2{ grid-column:span 1; } }
+.gh-vault-grid label{ display:block; font-size:10.5px; font-weight:600; color:var(--ink-muted); margin-bottom:2px; }
+.gh-vault-grid input{
+  width:100%; height:31px; padding:0 8px; border:1px solid var(--border-strong); border-radius:5px;
+  background:#fff; color:var(--ink); font-size:12px; outline:none;
+}
+.gh-vault-grid input.mono{ font-family:var(--font-mono); font-size:11.5px; }
+.gh-vault-grid input:focus{ border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft); }
+.gh-vault-poster-row{ display:flex; gap:6px; align-items:center; }
+.gh-vault-poster-row input{ flex:1; min-width:0; }
 .special-item{
   display:flex; align-items:center; gap:7px; padding:5px 7px; border-radius:6px;
   cursor:pointer; border:1px solid transparent; transition:background 0.12s ease;
@@ -1260,6 +1286,7 @@ body.gloss-off .term-ref.missing{ background:none; }
             <i class="fa-brands fa-github"></i><span class="hide-sm">GitHub</span>
           </button>
           <input id="gh-upload-img-input" type="file" accept="image/*" class="hidden" onchange="handleGhImageUploadInput(event)">
+          <input id="gh-vault-poster-input" type="file" accept="image/*" class="hidden" onchange="handleGhVaultPosterUpload(event)">
           <button type="button" id="btn-reset" class="tool-btn outline danger-ghost" onclick="openResetModal()" title="Reset catatan aktif atau seluruh penyimpanan lokal">
             <i class="fa-solid fa-rotate-left"></i><span class="hide-sm">Reset</span>
           </button>
@@ -6352,21 +6379,83 @@ for n in range(4):
     refreshCode();
   }
 
+  function convertLatexDelimiters(input) {
+    const src = String(input || '');
+    if (!src.includes('\\(') && !src.includes('\\[')) return { text: src, count: 0 };
+    // Preserve fenced code blocks and inline code untouched
+    const tokens = [];
+    const masked = src.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g, m => {
+      const key = `\uE000TW${tokens.length}\uE001`;
+      tokens.push(m);
+      return key;
+    });
+    let count = 0;
+    let out = masked
+      .replace(/[\u00a0 ]*\\\[([\s\S]*?)\\\][\u00a0 ]*/g, (_, inner) => {
+        count++;
+        const clean = String(inner || '').trim();
+        return `\n\n$$\n${clean}\n$$\n\n`;
+      })
+      .replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => {
+        count++;
+        return `$${String(inner || '').trim()}$`;
+      });
+    // Collapse excess blank lines created when consecutive display blocks sit back-to-back
+    if (count > 0) out = out.replace(/\n{3,}/g, '\n\n');
+    out = out.replace(/\uE000TW(\d+)\uE001/g, (_, idx) => tokens[Number(idx)]);
+    return { text: out, count };
+  }
+
   document.addEventListener('paste', ev => {
     const target = ev.target;
     if (!target || (!target.closest('#editor-content') && !target.closest('#vditor') && !target.closest('#fallback-editor'))) return;
-    if (!ev.clipboardData || !ev.clipboardData.items) return;
-    const imgItem = Array.from(ev.clipboardData.items).find(it => it.kind === 'file' && it.type.startsWith('image/'));
-    if (!imgItem) return;
-    const file = imgItem.getAsFile();
-    if (!file) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    const reader = new FileReader();
-    reader.onload = () => {
-      openPasteImageModal(String(reader.result || ''), file.type, file.name || '', normFolder(state.activeFolder) || '', true);
-    };
-    reader.readAsDataURL(file);
+    if (!ev.clipboardData) return;
+
+    // 1. Pasted image -> save/rename/folder modal
+    if (ev.clipboardData.items) {
+      const imgItem = Array.from(ev.clipboardData.items).find(it => it.kind === 'file' && it.type.startsWith('image/'));
+      if (imgItem) {
+        const file = imgItem.getAsFile();
+        if (file) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const reader = new FileReader();
+          reader.onload = () => {
+            openPasteImageModal(String(reader.result || ''), file.type, file.name || '', normFolder(state.activeFolder) || '', true);
+          };
+          reader.readAsDataURL(file);
+          return;
+        }
+      }
+    }
+
+    // 2. Pasted text containing \[...\] or \(...\) -> auto-convert to $$...$$ and $...$
+    const plain = ev.clipboardData.getData('text/plain');
+    if (plain && (plain.includes('\\(') || plain.includes('\\['))) {
+      const conv = convertLatexDelimiters(plain);
+      if (conv.count > 0) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (target.closest('#editor-content') || target.closest('#fallback-editor')) {
+          const ta = target.closest('textarea');
+          if (ta) {
+            const s = ta.selectionStart ?? ta.value.length;
+            const e = ta.selectionEnd ?? ta.value.length;
+            ta.value = ta.value.slice(0, s) + conv.text + ta.value.slice(e);
+            ta.setSelectionRange(s + conv.text.length, s + conv.text.length);
+            if (ta.id === 'editor-content') {
+              if (hlApi) hlApi.refresh();
+              onSwEditorInput();
+            } else {
+              handleFallbackInput(ta.value);
+            }
+          }
+        } else {
+          insertTextAtCursor(conv.text);
+        }
+        showToast(`${conv.count} rumus LaTeX dikonversi ke $ / $$.`, 'ok');
+      }
+    }
   }, true);
 
   function openAssetPreviewModal(assetPath) {
@@ -6805,6 +6894,9 @@ for n in range(4):
   /* ===== GitHub Contents API Integration (Fine-Grained PAT, Browser-Only) ===== */
   const GH_STORAGE_KEY = 'science_wiki_github_v1';
   let ghRemoteFiles = [];
+  let ghVaults = [];
+  let ghVaultsSha = '';
+  let ghVaultSelectedIdx = -1;
 
   function parseGhRepo(raw) {
     const clean = String(raw || '').trim()
@@ -7093,9 +7185,148 @@ for n in range(4):
     }
     const delBtn = document.getElementById('gh-btn-delete');
     if (delBtn) delBtn.disabled = !ok || !(note && note.ghPath && note.ghSha);
-    ['gh-btn-load', 'gh-btn-save', 'gh-btn-upload-img'].forEach(id => {
+    ['gh-btn-load', 'gh-btn-save', 'gh-btn-upload-img', 'gh-vault-load-btn', 'gh-vault-save-btn', 'gh-vault-poster-upload-btn'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.disabled = !ok;
+    });
+  }
+
+  async function ghLoadVaults() {
+    const cfg = loadGhConfig();
+    const data = await ghRequest('GET', `/contents/data/vaults.json?ref=${encodeURIComponent(cfg.branch)}`);
+    if (!data || typeof data.content !== 'string') throw new Error('Isi data/vaults.json tidak tersedia dari GitHub.');
+    const rawJson = base64ToUtf8(data.content);
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) throw new Error('Format data/vaults.json harus berupa array JSON.');
+    ghVaults = parsed.map(v => ({
+      id: normalizeVaultIdLocal(v.id),
+      title: String(v.title || '').trim(),
+      tag: String(v.tag || '').trim(),
+      posterUrl: String(v.posterUrl || '').trim(),
+      description: String(v.description || '').trim(),
+      gradient: String(v.gradient || '').trim()
+    }));
+    ghVaultsSha = data.sha || '';
+    ghVaultSelectedIdx = ghVaults.length ? 0 : -1;
+    showToast(`Dimuat ${ghVaults.length} vault dari data/vaults.json.`, 'ok');
+    return ghVaults;
+  }
+
+  function normalizeVaultIdLocal(raw) {
+    return sanitizeSlug(String(raw || '').trim().toLowerCase());
+  }
+
+  async function ghSaveVaults(commitMsg) {
+    const cfg = loadGhConfig();
+    const cleaned = ghVaults
+      .map(v => {
+        const obj = {
+          id: normalizeVaultIdLocal(v.id),
+          title: String(v.title || '').trim() || String(v.id || '').trim(),
+          tag: String(v.tag || '').trim() || 'Umum',
+          posterUrl: String(v.posterUrl || '').trim(),
+          description: String(v.description || '').trim()
+        };
+        if (v.gradient && String(v.gradient).trim()) obj.gradient = String(v.gradient).trim();
+        return obj;
+      })
+      .filter(v => v.id);
+    const jsonText = JSON.stringify(cleaned, null, 2) + '\n';
+    const payload = {
+      message: (commitMsg && commitMsg.trim()) ? commitMsg.trim() : 'Update data/vaults.json',
+      content: utf8ToBase64(jsonText),
+      branch: cfg.branch
+    };
+    if (ghVaultsSha) payload.sha = ghVaultsSha;
+    const res = await ghRequest('PUT', '/contents/data/vaults.json', payload);
+    if (res && res.content && res.content.sha) ghVaultsSha = res.content.sha;
+    ghVaults = cleaned;
+    showToast('data/vaults.json berhasil disimpan ke GitHub.', 'ok');
+    return res;
+  }
+
+  function handleGhVaultPosterUpload(ev) {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const vid = (document.getElementById('gh-v-id')?.value || 'vault').trim().toLowerCase();
+      const suggested = `posters/${sanitizeSlug(vid || 'poster')}.${ext || 'png'}`;
+      const chosen = window.prompt('Simpan foto poster ke docs/assets/... :', suggested);
+      if (chosen === null) return;
+      try {
+        const cleanRel = normRelPath(chosen);
+        const targetPath = `docs/assets/${cleanRel}`;
+        const cfg = loadGhConfig();
+        let existingSha = '';
+        try {
+          const check = await ghRequest('GET', `/contents/${encodeGhPath(targetPath)}?ref=${encodeURIComponent(cfg.branch)}`);
+          if (check && check.sha) existingSha = check.sha;
+        } catch (_) {}
+        const payload = {
+          message: `Upload poster ${targetPath}`,
+          content: String(b64).replace(/\s+/g, ''),
+          branch: cfg.branch
+        };
+        if (existingSha) payload.sha = existingSha;
+        await ghRequest('PUT', `/contents/${encodeGhPath(targetPath)}`, payload);
+        const posterInp = document.getElementById('gh-v-poster');
+        if (posterInp) {
+          posterInp.value = targetPath;
+          posterInp.dispatchEvent(new Event('input'));
+        }
+        showToast(`Poster diunggah ke ${targetPath}`, 'ok');
+      } catch (err) {
+        showToast(err.message, 'err');
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function syncVaultFormFromSelected() {
+    const idEl = document.getElementById('gh-v-id');
+    const titleEl = document.getElementById('gh-v-title');
+    const tagEl = document.getElementById('gh-v-tag');
+    const descEl = document.getElementById('gh-v-desc');
+    const posterEl = document.getElementById('gh-v-poster');
+    const gradEl = document.getElementById('gh-v-grad');
+    const delBtn = document.getElementById('gh-vault-del-btn');
+    const shaEl = document.getElementById('gh-vault-sha');
+    if (!idEl) return;
+    const v = (ghVaultSelectedIdx >= 0 && ghVaults[ghVaultSelectedIdx]) ? ghVaults[ghVaultSelectedIdx] : null;
+    idEl.value = v ? (v.id || '') : '';
+    titleEl.value = v ? (v.title || '') : '';
+    tagEl.value = v ? (v.tag || '') : '';
+    descEl.value = v ? (v.description || '') : '';
+    posterEl.value = v ? (v.posterUrl || '') : '';
+    gradEl.value = v ? (v.gradient || '') : '';
+    if (delBtn) delBtn.disabled = !v;
+    if (shaEl) shaEl.textContent = ghVaultsSha ? `SHA: ${ghVaultsSha.slice(0, 7)}` : 'Belum dimuat';
+  }
+
+  function renderGhVaultChips() {
+    const box = document.getElementById('gh-vault-chips');
+    if (!box) return;
+    if (!ghVaults.length) {
+      box.innerHTML = '<span style="font-size:11px;color:var(--ink-muted)">Klik "Muat vaults.json" atau "+ Vault".</span>';
+      return;
+    }
+    box.innerHTML = '';
+    ghVaults.forEach((v, idx) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'gh-vault-chip' + (idx === ghVaultSelectedIdx ? ' active' : '');
+      chip.textContent = v.id || `(baru ${idx + 1})`;
+      chip.title = v.title || v.id || '';
+      chip.addEventListener('click', () => {
+        ghVaultSelectedIdx = idx;
+        renderGhVaultChips();
+        syncVaultFormFromSelected();
+      });
+      box.appendChild(chip);
     });
   }
 
@@ -7156,7 +7387,32 @@ for n in range(4):
           `<button type="button" id="gh-btn-upload-img" class="gh-act-btn"><i class="fa-regular fa-image"></i>Upload Gambar → assets</button>` +
           `<button type="button" id="gh-btn-delete" class="gh-act-btn danger"><i class="fa-regular fa-trash-can"></i>Hapus dari GitHub</button>` +
         `</div>` +
-        `<div id="gh-remote-list" class="gh-file-list"></div>`,
+        `<div id="gh-remote-list" class="gh-file-list"></div>` +
+        `<div class="gh-divider"></div>` +
+        `<div class="gh-vault-box">` +
+          `<div class="gh-vault-head">` +
+            `<span><i class="fa-solid fa-layer-group" style="color:var(--accent);margin-right:5px"></i>Kelola Vault <code style="font-weight:400;font-size:10.5px">data/vaults.json</code> <span id="gh-vault-sha" style="font-family:var(--font-mono);font-size:10px;font-weight:400;color:var(--ink-muted)"></span></span>` +
+            `<div style="display:flex;gap:5px">` +
+              `<button type="button" id="gh-vault-load-btn" class="gh-pat-btn" style="height:26px;font-size:11px">Muat vaults.json</button>` +
+              `<button type="button" id="gh-vault-add-btn" class="gh-pat-btn" style="height:26px;font-size:11px">+ Vault</button>` +
+            `</div>` +
+          `</div>` +
+          `<div id="gh-vault-chips" class="gh-vault-chips"></div>` +
+          `<div class="gh-vault-grid">` +
+            `<div><label for="gh-v-id">ID Vault (slug)</label><input id="gh-v-id" type="text" class="mono" placeholder="fismat"></div>` +
+            `<div><label for="gh-v-tag">Tag</label><input id="gh-v-tag" type="text" placeholder="Fisika"></div>` +
+            `<div class="span-2"><label for="gh-v-title">Judul Vault</label><input id="gh-v-title" type="text" placeholder="Fisika Matematika"></div>` +
+            `<div class="span-2"><label for="gh-v-desc">Deskripsi</label><input id="gh-v-desc" type="text" placeholder="Ringkasan singkat isi vault..."></div>` +
+            `<div class="span-2"><label for="gh-v-poster">Poster URL / Path Lokal (<code>docs/assets/...</code>)</label>` +
+              `<div class="gh-vault-poster-row"><input id="gh-v-poster" type="text" class="mono" placeholder="docs/assets/posters/fismat.jpg atau https://...">` +
+              `<button type="button" id="gh-vault-poster-upload-btn" class="gh-pat-btn" style="height:31px;font-size:11px" title="Upload poster langsung ke docs/assets/"><i class="fa-solid fa-upload"></i>Upload</button></div></div>` +
+            `<div class="span-2"><label for="gh-v-grad">Gradient (opsional)</label><input id="gh-v-grad" type="text" class="mono" placeholder="from-slate-700 via-slate-900 to-slate-950"></div>` +
+          `</div>` +
+          `<div style="display:flex;justify-content:space-between;gap:6px;margin-top:2px">` +
+            `<button type="button" id="gh-vault-del-btn" class="gh-act-btn danger" style="height:30px;font-size:11.5px">Hapus Vault</button>` +
+            `<button type="button" id="gh-vault-save-btn" class="gh-act-btn primary" style="height:30px;font-size:11.5px"><i class="fa-solid fa-cloud-arrow-up"></i>Simpan vaults.json</button>` +
+          `</div>` +
+        `</div>`,
       actions: [
         { label: 'Tutup', onClick: closeModal }
       ]
@@ -7180,6 +7436,68 @@ for n in range(4):
     };
 
     refreshGhModalStatus();
+    renderGhVaultChips();
+    syncVaultFormFromSelected();
+    const bindVaultField = (id, key) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', () => {
+        if (ghVaultSelectedIdx < 0 || !ghVaults[ghVaultSelectedIdx]) {
+          ghVaults.push({ id: '', title: '', tag: '', description: '', posterUrl: '', gradient: '' });
+          ghVaultSelectedIdx = ghVaults.length - 1;
+        }
+        ghVaults[ghVaultSelectedIdx][key] = el.value;
+        if (key === 'id' || key === 'title') renderGhVaultChips();
+      });
+    };
+    bindVaultField('gh-v-id', 'id');
+    bindVaultField('gh-v-title', 'title');
+    bindVaultField('gh-v-tag', 'tag');
+    bindVaultField('gh-v-desc', 'description');
+    bindVaultField('gh-v-poster', 'posterUrl');
+    bindVaultField('gh-v-grad', 'gradient');
+
+    document.getElementById('gh-vault-load-btn').addEventListener('click', async e => {
+      if (!saveCfgFromInputs()) return;
+      const btn = e.currentTarget; btn.disabled = true;
+      try {
+        await ghLoadVaults();
+        renderGhVaultChips();
+        syncVaultFormFromSelected();
+      } catch (err) { showToast(err.message, 'err'); }
+      finally { btn.disabled = false; }
+    });
+    document.getElementById('gh-vault-add-btn').addEventListener('click', () => {
+      ghVaults.push({ id: 'vault-baru', title: 'Vault Baru', tag: 'Umum', description: '', posterUrl: '', gradient: '' });
+      ghVaultSelectedIdx = ghVaults.length - 1;
+      renderGhVaultChips();
+      syncVaultFormFromSelected();
+      document.getElementById('gh-v-id')?.focus();
+    });
+    document.getElementById('gh-vault-del-btn').addEventListener('click', () => {
+      if (ghVaultSelectedIdx < 0 || !ghVaults[ghVaultSelectedIdx]) return;
+      ghVaults.splice(ghVaultSelectedIdx, 1);
+      ghVaultSelectedIdx = ghVaults.length ? Math.min(ghVaultSelectedIdx, ghVaults.length - 1) : -1;
+      renderGhVaultChips();
+      syncVaultFormFromSelected();
+    });
+    document.getElementById('gh-vault-poster-upload-btn').addEventListener('click', () => {
+      if (!saveCfgFromInputs()) return;
+      const inp = document.getElementById('gh-vault-poster-input');
+      if (inp) { inp.value = ''; inp.click(); }
+    });
+    document.getElementById('gh-vault-save-btn').addEventListener('click', async e => {
+      if (!saveCfgFromInputs()) return;
+      const btn = e.currentTarget; btn.disabled = true;
+      try {
+        const msg = window.prompt('Pesan commit untuk data/vaults.json:', 'Update data/vaults.json');
+        if (msg === null) return;
+        await ghSaveVaults(msg);
+        renderGhVaultChips();
+        syncVaultFormFromSelected();
+      } catch (err) { showToast(err.message, 'err'); }
+      finally { btn.disabled = false; }
+    });
     const mdot = document.getElementById('gh-modal-status-dot');
     if (mdot) mdot.classList.toggle('connected', isGhConnected());
     const listEl = document.getElementById('gh-remote-list');
@@ -7285,14 +7603,16 @@ for n in range(4):
     setSwSyncScroll, toggleSwPreviewOnly, insertSwSnippet,
     openTutorialNote, openPyModuleModal, triggerAssetUpload, handleAssetUploadInput, openAssetPreviewModal,
     openSpecialSubfolderModal, openPasteImageModal,
-    openGitHubModal, handleGhImageUploadInput,
+    openGitHubModal, handleGhImageUploadInput, handleGhVaultPosterUpload,
     __SWEditorDebug: {
       getState: () => state,
       getStorageKey: () => STORAGE_KEY,
       parseYamlFrontmatter, buildExportMarkdown, buildStandaloneHtml, importMarkdownFiles,
       syncEditorPyModules, resolveLocalAssetsInDom, restoreAssetPathsInMarkdown,
+      convertLatexDelimiters,
       utf8ToBase64, base64ToUtf8, loadGhConfig, saveGhConfig, clearGhToken,
       ghFetchTreeFiles, ghOpenFile, ghSaveActiveNote, ghDeleteActiveNote, ghUploadAssetImage,
+      ghLoadVaults, ghSaveVaults, getGhVaults: () => ghVaults,
       edSyncToPreview, pvSyncToEditor,
       getEdSync: () => EdSync
     }
