@@ -82,6 +82,9 @@ details.callout[open] .callout-chev{ transform:rotate(180deg); }
 .wiki-content .callout-proof{ --c:#475569; --bg:#fafaf8; border-left-style:dashed; }
 .wiki-content .callout-example{ --c:#0f7a55; --bg:#f1faf5; }
 .wiki-content .callout-remark{ --c:#6b665d; --bg:#faf8f3; }
+.wiki-content .callout-calc{ --c:#4f46e5; --bg:#f5f6ff; border-left-style:solid; }
+.wiki-content .callout-calc .callout-title{ background:rgba(79,70,229,.05); }
+.wiki-content .callout-calc .callout-body{ font-style:normal; }
 .wiki-content .callout-theorem .callout-body,.wiki-content .callout-lemma .callout-body,.wiki-content .callout-proposition .callout-body,.wiki-content .callout-corollary .callout-body{ font-style:italic; }
 .wiki-content .callout-theorem .callout-body .katex,.wiki-content .callout-lemma .callout-body .katex,
 .wiki-content .callout-proposition .callout-body .katex,.wiki-content .callout-corollary .callout-body .katex{ font-style:normal; }

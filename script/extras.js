@@ -21,6 +21,7 @@ const CALLOUT_TYPES = {
   proof:       { label: 'Bukti',     icon: 'fa-check-double',          math: true },
   example:     { label: 'Contoh',    icon: 'fa-lightbulb',             math: true },
   remark:      { label: 'Komentar',  icon: 'fa-comment-dots',          math: true },
+  calc:        { label: 'Perhitungan Detail', icon: 'fa-calculator', math: true, defaultFold: true },
   // --- admonition umum ---
   note:        { label: 'Catatan',   icon: 'fa-pen' },
   info:        { label: 'Info',      icon: 'fa-circle-info' },
@@ -37,6 +38,7 @@ const CALLOUT_ALIAS = {
   proposisi: 'proposition', prop: 'proposition', korolari: 'corollary', cor: 'corollary',
   definisi: 'definition', def: 'definition', bukti: 'proof', contoh: 'example', ex: 'example',
   komentar: 'remark', rem: 'remark', catatan: 'note', informasi: 'info', tips: 'tip', hint: 'tip',
+  perhitungan: 'calc', hitung: 'calc', detail: 'calc', derivation: 'calc', penurunan: 'calc', langkah: 'calc',
   penting: 'important', peringatan: 'warning', caution: 'warning', perhatian: 'warning', attention: 'warning',
   bahaya: 'danger', error: 'danger', berhasil: 'success', check: 'success', done: 'success',
   pertanyaan: 'question', faq: 'question', help: 'question',
@@ -177,11 +179,12 @@ function buildCallout(bq, counter) {
   let numLabel = '';
   if (CALLOUT_NUMBERING && def.numbered) numLabel = ' ' + (++counter.n);
 
-  const foldable = foldMark !== '';
+  const effectiveFold = foldMark !== '' ? foldMark : (def.defaultFold ? '-' : '');
+  const foldable = effectiveFold !== '';
   const el = document.createElement(foldable ? 'details' : 'div');
   el.className = 'callout callout-' + type + (def.math ? ' callout-math' : '');
   el.dataset.callout = type;
-  if (foldable && foldMark === '+') el.open = true;
+  if (foldable && effectiveFold === '+') el.open = true;
 
   const head = document.createElement(foldable ? 'summary' : 'div');
   head.className = 'callout-title';
@@ -625,6 +628,7 @@ const EXTRA_SNIPPETS = {
   'c-lemma':    '\n> [!lemma] Nama lema\n> Pernyataan lema.\n\n',
   'c-definition': '\n> [!definition] Istilah\n> **Istilah** didefinisikan sebagai ...\n\n',
   'c-proof':    '\n> [!proof]\n> Langkah-langkah pembuktian ...\n\n',
+  'c-calc':     '\n> [!calc] Rincian Perhitungan\n> Langkah 1:\n> $$\\begin{aligned}\n> x &= a + b\n> \\end{aligned}$$\n\n',
   'c-example':  '\n> [!example] Judul contoh\n> Isi contoh.\n\n',
   'c-note':     '\n> [!note] Judul\n> Isi catatan.\n\n',
   'c-info':     '\n> [!info] Judul\n> Informasi tambahan.\n\n',

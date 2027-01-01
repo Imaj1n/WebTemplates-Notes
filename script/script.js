@@ -1092,9 +1092,20 @@ function protectMath(src) {
   let i = 0, srcLine = 0, lineStart = true, fence = null;
   const copy = seg => { out.push(seg); for (let k = seg.indexOf('\n'); k >= 0; k = seg.indexOf('\n', k + 1)) lineMap.push(++srcLine); };
   const stash = (from, to) => {
-    const raw = src.slice(from, to);
+    let raw = src.slice(from, to);
     if (TW_MATH_LEGACY.test(raw)) copy(raw);                    // gaya lama: biarkan seperti sebelumnya
-    else { out.push('\u27E6tw' + store.length + '\u27E7'); store.push(raw); for (let k = raw.indexOf('\n'); k >= 0; k = raw.indexOf('\n', k + 1)) srcLine++; }
+    else {
+      if (raw.includes('\n')) {
+        const ls = src.lastIndexOf('\n', from - 1) + 1;
+        const lead = src.slice(ls, from);
+        if (/^[ \t]*(?:>[ \t]?)+$/.test(lead)) {
+          const depth = (lead.match(/>/g) || []).length;
+          const bqRe = new RegExp('^[ \\t]*(?:>[ \\t]?){1,' + depth + '}', 'gm');
+          raw = raw.replace(/\n([^\n]*)/g, (_, rest) => '\n' + rest.replace(bqRe, ''));
+        }
+      }
+      out.push('\u27E6tw' + store.length + '\u27E7'); store.push(raw); for (let k = src.slice(from, to).indexOf('\n'); k >= 0; k = src.slice(from, to).indexOf('\n', k + 1)) srcLine++;
+    }
     i = to;
   };
   const lineEnd = from => { const e = src.indexOf('\n', from); return e < 0 ? n : e; };

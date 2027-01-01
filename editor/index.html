@@ -490,6 +490,9 @@ details.callout[open] .callout-chev{ transform:rotate(180deg); }
 .wiki-content .callout-proof{ --c:#475569; --bg:#fafaf8; border-left-style:dashed; }
 .wiki-content .callout-example{ --c:#0f7a55; --bg:#f1faf5; }
 .wiki-content .callout-remark{ --c:#6b665d; --bg:#faf8f3; }
+.wiki-content .callout-calc{ --c:#4f46e5; --bg:#f5f6ff; border-left-style:solid; }
+.wiki-content .callout-calc .callout-title{ background:rgba(79,70,229,.05); }
+.wiki-content .callout-calc .callout-body{ font-style:normal; }
 .wiki-content .callout-theorem .callout-body,.wiki-content .callout-lemma .callout-body,.wiki-content .callout-proposition .callout-body,.wiki-content .callout-corollary .callout-body{ font-style:italic; }
 .wiki-content .callout-theorem .callout-body .katex,.wiki-content .callout-lemma .callout-body .katex,
 .wiki-content .callout-proposition .callout-body .katex,.wiki-content .callout-corollary .callout-body .katex{ font-style:normal; }
@@ -1356,6 +1359,7 @@ body.gloss-off .term-ref.missing{ background:none; }
               <option value="c-theorem">Teorema [!theorem]</option>
               <option value="c-definition">Definisi (:::)</option>
               <option value="c-proof">Bukti (:::)</option>
+              <option value="c-calc">Perhitungan Detail (terlipat)</option>
               <option value="c-example">Contoh</option>
               <option value="c-note">Catatan</option>
               <option value="c-info">Info</option>
@@ -1971,6 +1975,7 @@ const CALLOUT_TYPES = {
   proof:       { label: 'Bukti',     icon: 'fa-check-double',          math: true },
   example:     { label: 'Contoh',    icon: 'fa-lightbulb',             math: true },
   remark:      { label: 'Komentar',  icon: 'fa-comment-dots',          math: true },
+  calc:        { label: 'Perhitungan Detail', icon: 'fa-calculator', math: true, defaultFold: true },
   // --- admonition umum ---
   note:        { label: 'Catatan',   icon: 'fa-pen' },
   info:        { label: 'Info',      icon: 'fa-circle-info' },
@@ -1987,6 +1992,7 @@ const CALLOUT_ALIAS = {
   proposisi: 'proposition', prop: 'proposition', korolari: 'corollary', cor: 'corollary',
   definisi: 'definition', def: 'definition', bukti: 'proof', contoh: 'example', ex: 'example',
   komentar: 'remark', rem: 'remark', catatan: 'note', informasi: 'info', tips: 'tip', hint: 'tip',
+  perhitungan: 'calc', hitung: 'calc', detail: 'calc', derivation: 'calc', penurunan: 'calc', langkah: 'calc',
   penting: 'important', peringatan: 'warning', caution: 'warning', perhatian: 'warning', attention: 'warning',
   bahaya: 'danger', error: 'danger', berhasil: 'success', check: 'success', done: 'success',
   pertanyaan: 'question', faq: 'question', help: 'question',
@@ -2127,11 +2133,12 @@ function buildCallout(bq, counter) {
   let numLabel = '';
   if (CALLOUT_NUMBERING && def.numbered) numLabel = ' ' + (++counter.n);
 
-  const foldable = foldMark !== '';
+  const effectiveFold = foldMark !== '' ? foldMark : (def.defaultFold ? '-' : '');
+  const foldable = effectiveFold !== '';
   const el = document.createElement(foldable ? 'details' : 'div');
   el.className = 'callout callout-' + type + (def.math ? ' callout-math' : '');
   el.dataset.callout = type;
-  if (foldable && foldMark === '+') el.open = true;
+  if (foldable && effectiveFold === '+') el.open = true;
 
   const head = document.createElement(foldable ? 'summary' : 'div');
   head.className = 'callout-title';
@@ -3885,9 +3892,20 @@ function protectMath(src) {
   let i = 0, srcLine = 0, lineStart = true, fence = null;
   const copy = seg => { out.push(seg); for (let k = seg.indexOf('\n'); k >= 0; k = seg.indexOf('\n', k + 1)) lineMap.push(++srcLine); };
   const stash = (from, to) => {
-    const raw = src.slice(from, to);
+    let raw = src.slice(from, to);
     if (TW_MATH_LEGACY.test(raw)) copy(raw);                    // gaya lama: biarkan seperti sebelumnya
-    else { out.push('\u27E6tw' + store.length + '\u27E7'); store.push(raw); for (let k = raw.indexOf('\n'); k >= 0; k = raw.indexOf('\n', k + 1)) srcLine++; }
+    else {
+      if (raw.includes('\n')) {
+        const ls = src.lastIndexOf('\n', from - 1) + 1;
+        const lead = src.slice(ls, from);
+        if (/^[ \t]*(?:>[ \t]?)+$/.test(lead)) {
+          const depth = (lead.match(/>/g) || []).length;
+          const bqRe = new RegExp('^[ \\t]*(?:>[ \\t]?){1,' + depth + '}', 'gm');
+          raw = raw.replace(/\n([^\n]*)/g, (_, rest) => '\n' + rest.replace(bqRe, ''));
+        }
+      }
+      out.push('\u27E6tw' + store.length + '\u27E7'); store.push(raw); for (let k = src.slice(from, to).indexOf('\n'); k >= 0; k = src.slice(from, to).indexOf('\n', k + 1)) srcLine++;
+    }
     i = to;
   };
   const lineEnd = from => { const e = src.indexOf('\n', from); return e < 0 ? n : e; };
@@ -4626,6 +4644,7 @@ for n in range(4):
     'c-theorem': '\n> [!theorem] Nama Teorema\n> Pernyataan teorema, misalnya $a^2+b^2=c^2$.\n',
     'c-definition': '\n::: definition Nama Konsep\nDefinisi lengkap dengan rumus $E = mc^2$.\n:::\n',
     'c-proof': '\n::: proof\nLangkah pembuktian...\n:::\n',
+    'c-calc': '\n> [!calc] Rincian Perhitungan\n> Langkah 1:\n> $$\n> x = a + b\n> $$\n',
     'c-example': '\n> [!example] Contoh\n> Isi contoh.\n',
     'c-note': '\n> [!note] Catatan\n> Isi catatan.\n',
     'c-info': '\n::: info Judul Info\nInformasi tambahan.\n:::\n',
@@ -5416,6 +5435,7 @@ for n in range(4):
       ta.value = content;
       EdSync.dirty = true;
       initSwSyncScroll();
+      bindSwEditorShortcuts(ta);
       if (hlApi) requestAnimationFrame(() => { hlApi.sync(); hlApi.refresh(); });
       const pv = document.getElementById('sw-preview');
       if (pv) { pv._mpMem = {}; pv._rxMem = {}; }
@@ -7694,6 +7714,89 @@ for n in range(4):
         showToast(err.message, 'err');
       } finally {
         btn.disabled = false;
+      }
+    });
+  }
+
+  /* ===== LaTeX-Style Block Selection & Wrapping Shortcuts (>, $, Ctrl+Shift+Up/Down) ===== */
+  function bindSwEditorShortcuts(ta) {
+    if (!ta || ta._twKeysBound) return;
+    ta._twKeysBound = true;
+    ta.addEventListener('keydown', ev => {
+      const val = ta.value;
+      const s = ta.selectionStart ?? 0;
+      const e = ta.selectionEnd ?? 0;
+
+      // 1. Ctrl+Shift+ArrowDown / ArrowUp: perluas blok seleksi per baris penuh
+      if (ev.ctrlKey && ev.shiftKey && !ev.altKey && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+        ev.preventDefault();
+        const lineStartOf = pos => {
+          const idx = val.lastIndexOf('\n', Math.max(0, pos - 1));
+          return idx === -1 ? 0 : idx + 1;
+        };
+        const lineEndOf = pos => {
+          const idx = val.indexOf('\n', pos);
+          return idx === -1 ? val.length : idx;
+        };
+
+        if (ev.key === 'ArrowDown') {
+          const start = lineStartOf(s);
+          const curEnd = lineEndOf(e);
+          const nextEnd = curEnd < val.length ? lineEndOf(curEnd + 1) : val.length;
+          ta.setSelectionRange(start, nextEnd);
+        } else {
+          const curStart = lineStartOf(s);
+          const end = lineEndOf(e);
+          const prevStart = curStart > 0 ? lineStartOf(curStart - 1) : 0;
+          ta.setSelectionRange(prevStart, end);
+        }
+        return;
+      }
+
+      // Hanya aktif bila ada teks yang sedang diseleksi (tanpa Ctrl/Alt/Meta)
+      if (s === e || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+
+      // 2. Tekan '>' saat teks diseleksi -> beri prefix '> ' di setiap baris
+      if (ev.key === '>') {
+        ev.preventDefault();
+        const lineStart = val.lastIndexOf('\n', Math.max(0, s - 1)) + 1;
+        let lineEnd = val.indexOf('\n', e);
+        if (lineEnd === -1) lineEnd = val.length;
+        // Jika seleksi berakhir tepat di awal baris baru, jangan ikut quote baris kosong setelahnya
+        if (e > s && val[e - 1] === '\n') lineEnd = e - 1;
+        const block = val.slice(lineStart, lineEnd);
+        const quoted = block.split('\n').map(line => line.length ? '> ' + line : '>').join('\n');
+        ta.value = val.slice(0, lineStart) + quoted + val.slice(lineEnd);
+        ta.setSelectionRange(lineStart, lineStart + quoted.length);
+        onSwEditorInput();
+        return;
+      }
+
+      // 3. Tekan '$' saat teks diseleksi -> bungkus $...$ (atau naikkan ke $$...$$ bila sudah $...$ / multi-baris)
+      if (ev.key === '$') {
+        ev.preventDefault();
+        const sel = val.slice(s, e);
+        const hasNewline = sel.includes('\n');
+        const before1 = s >= 1 ? val[s - 1] : '';
+        const after1 = e < val.length ? val[e] : '';
+        const before2 = s >= 2 ? val[s - 2] : '';
+        const after2 = e + 1 < val.length ? val[e + 1] : '';
+
+        // Jika teks sudah tepat diapit $...$ (bukan $$), naikkan menjadi $$\n...\n$$
+        if (before1 === '$' && after1 === '$' && !(before2 === '$' && after2 === '$')) {
+          const replacement = `$$\n${sel}\n$$`;
+          ta.value = val.slice(0, s - 1) + replacement + val.slice(e + 1);
+          ta.setSelectionRange(s + 2, s + 2 + sel.length);
+        } else if (hasNewline) {
+          const replacement = `$$\n${sel}\n$$`;
+          ta.value = val.slice(0, s) + replacement + val.slice(e);
+          ta.setSelectionRange(s + 3, s + 3 + sel.length);
+        } else {
+          const replacement = `$${sel}$`;
+          ta.value = val.slice(0, s) + replacement + val.slice(e);
+          ta.setSelectionRange(s + 1, s + 1 + sel.length);
+        }
+        onSwEditorInput();
       }
     });
   }
