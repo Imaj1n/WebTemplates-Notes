@@ -6277,20 +6277,26 @@ for n in range(4):
       return;
     }
 
+    const imgFiles = fileList.filter(f => f.type.startsWith('image/'));
+    if (imgFiles.length < fileList.length) {
+      showToast(`${fileList.length - imgFiles.length} file non-gambar dilewati.`, 'err');
+    }
+    if (!imgFiles.length) return;
+    const alsoUploadGh = isGhConnected() && window.confirm(`Sekaligus upload ${imgFiles.length} gambar ke GitHub (docs/assets/)?`);
+
     let loaded = 0;
-    fileList.forEach(file => {
-      if (!file.type.startsWith('image/')) {
-        showToast(`Dilewati (bukan gambar): ${file.name}`, 'err');
-        return;
-      }
+    let ghUploaded = 0;
+    const ghTasks = [];
+    imgFiles.forEach(file => {
       const reader = new FileReader();
       reader.onload = () => {
+        const dataUrl = String(reader.result || '');
         const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
         const stem = sanitizeSlug(file.name.replace(/\.[^.]+$/, '') || 'gambar');
         const path = `${folderPrefix}/${stem}.${ext || 'png'}`;
         ensureSpecialFolderRegistered('assets', folderPrefix);
         const prev = state.assets.slice();
-        const entry = { path, mime: file.type, dataUrl: String(reader.result || ''), updatedAt: new Date().toISOString() };
+        const entry = { path, mime: file.type, dataUrl, updatedAt: new Date().toISOString() };
         const idx = state.assets.findIndex(x => x.path === path);
         if (idx >= 0) state.assets[idx] = entry; else state.assets.push(entry);
         state.assets.sort((a, b) => a.path.localeCompare(b.path));
@@ -6299,10 +6305,26 @@ for n in range(4):
           loaded++;
           renderFileList();
           if (state.mode === 'sw') renderSwPreview();
-          if (loaded === fileList.length) showToast(`${loaded} gambar ditambahkan ke docs/assets/.`, 'ok');
         } catch (err) {
           state.assets = prev;
           showToast('Penyimpanan localStorage penuh — gunakan gambar lebih kecil.', 'err');
+        }
+        if (alsoUploadGh) {
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          ghTasks.push(
+            ghUploadAssetImage(path, b64, `Upload docs/assets/${path}`, { insertToEditor: false, silentToast: true })
+              .then(() => { ghUploaded++; })
+              .catch(err => showToast(`Gagal upload ${path}: ${err.message}`, 'err'))
+          );
+        }
+        if (loaded === imgFiles.length) {
+          if (alsoUploadGh && ghTasks.length) {
+            Promise.allSettled(ghTasks).then(() => {
+              showToast(`${loaded} gambar disimpan lokal, ${ghUploaded} diunggah ke GitHub.`, 'ok');
+            });
+          } else {
+            showToast(`${loaded} gambar ditambahkan ke docs/assets/.`, 'ok');
+          }
         }
       };
       reader.readAsDataURL(file);
@@ -6320,6 +6342,7 @@ for n in range(4):
     const initAlt = rawName.replace(/[-_]+/g, ' ').trim() || 'Gambar';
     const folders = Array.isArray(state.assetFolders) ? state.assetFolders : [];
     const activeDefault = normFolder(defaultFolder || '');
+    const ghReady = isGhConnected();
 
     const optionsHtml = [
       `<option value="">(root docs/assets/)</option>`,
@@ -6348,6 +6371,10 @@ for n in range(4):
           `<label for="paste-img-alt">Teks Alt / Keterangan</label>` +
           `<input id="paste-img-alt" type="text" value="${escapeHtml(initAlt)}">` +
         `</div>` +
+        `<label class="meta-check" style="margin:6px 0 8px;${ghReady ? '' : 'opacity:.6'}">` +
+          `<input id="paste-img-upload-gh" type="checkbox"${ghReady ? ' checked' : ' disabled'}>` +
+          `<span>Sekaligus upload ke GitHub${ghReady ? '' : ' <em>(hubungkan di tombol GitHub dulu)</em>'}</span>` +
+        `</label>` +
         `<code id="paste-img-preview-code" class="md-snippet-code"></code>`,
       actions: [
         { label: 'Batal', onClick: closeModal },
@@ -6364,6 +6391,7 @@ for n in range(4):
           if (!fname) fname = initFile;
           if (!/\.[a-z0-9]{2,5}$/i.test(fname)) fname += '.' + (rawExt || extFromMime);
           const alt = document.getElementById('paste-img-alt').value.trim() || 'Gambar';
+          const wantUploadGh = !!(document.getElementById('paste-img-upload-gh')?.checked && isGhConnected());
           const fullRel = folder ? `${folder}/${fname}` : fname;
           if (folder) ensureSpecialFolderRegistered('assets', folder);
           if (!Array.isArray(state.assets)) state.assets = [];
@@ -6386,6 +6414,11 @@ for n in range(4):
             showToast(`Disimpan & disisipkan: docs/assets/${fullRel}`, 'ok');
           } else {
             showToast(`Disimpan ke docs/assets/${fullRel}`, 'ok');
+          }
+          if (wantUploadGh) {
+            const b64 = String(dataUrl || '').includes(',') ? String(dataUrl).split(',')[1] : String(dataUrl || '');
+            ghUploadAssetImage(fullRel, b64, `Upload docs/assets/${fullRel}`, { insertToEditor: false })
+              .catch(err => showToast(`Tersimpan lokal, tapi gagal upload ke GitHub: ${err.message}`, 'err'));
           }
         } }
       ]
@@ -7108,6 +7141,22 @@ for n in range(4):
     return existing;
   }
 
+  function extractReferencedAssetPaths(md) {
+    const src = String(md || '');
+    const found = new Set();
+    const re = /(?:\.\/)?docs\/assets\/([^\s)\]"'<>?#]+)/gi;
+    let m;
+    while ((m = re.exec(src))) {
+      let raw = m[1];
+      try { raw = decodeURIComponent(raw); } catch (_) {}
+      const clean = normRelPath(raw);
+      if (clean && !clean.split('/').some(s => !s || s === '.' || s === '..')) {
+        found.add(clean);
+      }
+    }
+    return Array.from(found);
+  }
+
   async function ghSaveActiveNote(commitMsg) {
     flushSave();
     const note = getActiveNote();
@@ -7116,6 +7165,27 @@ for n in range(4):
     const targetPath = note.ghPath || computeTargetPath(note);
     const contentMd = buildExportMarkdown(note);
     const msg = (commitMsg && commitMsg.trim()) ? commitMsg.trim() : `Update ${targetPath}`;
+
+    // Sinkronkan gambar lokal (state.assets) yang direferensikan di Markdown bila belum ada di GitHub
+    const refPaths = extractReferencedAssetPaths(contentMd);
+    let uploadedAssetsCount = 0;
+    for (const relPath of refPaths) {
+      const localAsset = (state.assets || []).find(a => normRelPath(a.path).toLowerCase() === relPath.toLowerCase());
+      if (!localAsset || !localAsset.dataUrl) continue;
+      const assetPath = `docs/assets/${normRelPath(localAsset.path)}`;
+      let existsOnGh = false;
+      try {
+        const check = await ghRequest('GET', `/contents/${encodeGhPath(assetPath)}?ref=${encodeURIComponent(cfg.branch)}`);
+        if (check && check.sha) existsOnGh = true;
+      } catch (err) {
+        if (!String(err.message || '').startsWith('404:')) throw err;
+      }
+      if (!existsOnGh) {
+        const b64 = String(localAsset.dataUrl).includes(',') ? String(localAsset.dataUrl).split(',')[1] : String(localAsset.dataUrl);
+        await ghUploadAssetImage(localAsset.path, b64, `Upload ${assetPath}`, { insertToEditor: false, silentToast: true, skipExistingCheck: true });
+        uploadedAssetsCount++;
+      }
+    }
 
     const payload = {
       message: msg,
@@ -7130,7 +7200,8 @@ for n in range(4):
     if (newSha) note.ghSha = newSha;
     note.updatedAt = new Date().toISOString();
     persistState();
-    showToast(`Tersimpan ke GitHub: ${targetPath}`, 'ok');
+    const extra = uploadedAssetsCount > 0 ? ` (+${uploadedAssetsCount} gambar diunggah)` : '';
+    showToast(`Tersimpan ke GitHub: ${targetPath}${extra}`, 'ok');
     return res;
   }
 
@@ -7157,18 +7228,23 @@ for n in range(4):
     return res;
   }
 
-  async function ghUploadAssetImage(relPath, base64Data, commitMsg) {
+  async function ghUploadAssetImage(relPath, base64Data, commitMsg, opts) {
     const cfg = loadGhConfig();
+    const o = opts || {};
+    const insertToEditor = o.insertToEditor !== false;
+    const silentToast = !!o.silentToast;
     const cleanRel = normRelPath(relPath);
     if (!cleanRel || cleanRel.split('/').some(s => !s || s === '.' || s === '..')) {
       throw new Error('Nama file gambar tidak valid.');
     }
     const targetPath = `docs/assets/${cleanRel}`;
     let existingSha = '';
-    try {
-      const check = await ghRequest('GET', `/contents/${encodeGhPath(targetPath)}?ref=${encodeURIComponent(cfg.branch)}`);
-      if (check && check.sha) existingSha = check.sha;
-    } catch (_) {}
+    if (!o.skipExistingCheck) {
+      try {
+        const check = await ghRequest('GET', `/contents/${encodeGhPath(targetPath)}?ref=${encodeURIComponent(cfg.branch)}`);
+        if (check && check.sha) existingSha = check.sha;
+      } catch (_) {}
+    }
 
     const payload = {
       message: (commitMsg && commitMsg.trim()) ? commitMsg.trim() : `Upload ${targetPath}`,
@@ -7178,10 +7254,12 @@ for n in range(4):
     if (existingSha) payload.sha = existingSha;
 
     const res = await ghRequest('PUT', `/contents/${encodeGhPath(targetPath)}`, payload);
-    const baseName = cleanRel.split('/').pop() || cleanRel;
-    const alt = baseName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
-    insertTextAtCursor(`\n![${alt}](${targetPath})\n`);
-    showToast(`Gambar diunggah ke ${targetPath}`, 'ok');
+    if (insertToEditor) {
+      const baseName = cleanRel.split('/').pop() || cleanRel;
+      const alt = baseName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+      insertTextAtCursor(`\n![${alt}](${targetPath})\n`);
+    }
+    if (!silentToast) showToast(`Gambar diunggah ke ${targetPath}`, 'ok');
     return res;
   }
 
